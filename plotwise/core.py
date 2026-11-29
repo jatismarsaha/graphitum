@@ -9,7 +9,6 @@ import math
 import os
 
 import numpy as np
-from scipy.optimize import curve_fit
 
 ROLES = ["X", "Y", "Z", "yErr", "xErr", "Label"]
 META_FIELDS = ("long_name", "units", "comments")
@@ -173,118 +172,6 @@ def column_stats(a):
             "Min": float(a.min()), "Max": float(a.max()), "Sum": float(a.sum())}
 
 
-# ---------------------------------------------------------------- fitting
-
-def _linear(x, a, b): return a + b * x
-def _gauss(x, y0, xc, w, A): return y0 + A / (w * np.sqrt(np.pi / 2)) * np.exp(-2 * ((x - xc) / w) ** 2)
-def _lorentz(x, y0, xc, w, A): return y0 + 2 * A / np.pi * w / (4 * (x - xc) ** 2 + w ** 2)
-def _expdec1(x, y0, A1, t1): return y0 + A1 * np.exp(-x / t1)
-def _expdec2(x, y0, A1, t1, A2, t2): return y0 + A1 * np.exp(-x / t1) + A2 * np.exp(-x / t2)
-def _boltzmann(x, A1, A2, x0, dx): return A2 + (A1 - A2) / (1 + np.exp((x - x0) / dx))
-def _allometric(x, a, b): return a * np.power(x, b)
-
-
-def _peak(x, y):
-    y0 = float(np.min(y))
-    i = int(np.argmax(y))
-    h = float(y[i]) - y0
-    above = x[y > y0 + h / 2]
-    fwhm = float(above.max() - above.min()) if len(above) > 1 else float(np.ptp(x)) / 10 or 1.0
-    return y0, float(x[i]), h, fwhm
-
-
-def _g_gauss(x, y):
-    y0, xc, h, fwhm = _peak(x, y)
-    w = fwhm / 1.1774  # w = 2 sigma
-    return [y0, xc, w, h * w * np.sqrt(np.pi / 2)]
-
-
-def _g_lorentz(x, y):
-    y0, xc, h, fwhm = _peak(x, y)
-    return [y0, xc, fwhm, h * np.pi * fwhm / 2]
-
-
-def _g_exp1(x, y):
-    t = float(np.ptp(x)) / 3 or 1.0
-    o = np.argsort(x)
-    y0 = float(y[o[-1]])
-    return [y0, (float(y[o[0]]) - y0) * np.exp(float(x[o[0]]) / t), t]
-
-
-def _g_exp2(x, y):
-    y0, A, t = _g_exp1(x, y)
-    return [y0, A / 2, t / 4, A / 2, t * 2]
-
-
-def _g_boltz(x, y):
-    o = np.argsort(x)
-    return [float(y[o[0]]), float(y[o[-1]]), float(np.median(x)), float(np.ptp(x)) / 10 or 1.0]
-
-
-def _g_allo(x, y):
-    m = (x > 0) & (y > 0)
-    if m.sum() < 2:
-        return [1.0, 1.0]
-    b, la = np.polyfit(np.log(x[m]), np.log(y[m]), 1)
-    return [float(np.exp(la)), float(b)]
-
-
-FITS = {
-    "Linear": (_linear, ["a", "b"], lambda x, y: np.polyfit(x, y, 1)[::-1], "y = a + b*x"),
-    "Gauss": (_gauss, ["y0", "xc", "w", "A"], _g_gauss, "y = y0 + A/(w*sqrt(pi/2))*exp(-2*((x-xc)/w)^2)"),
-    "Lorentz": (_lorentz, ["y0", "xc", "w", "A"], _g_lorentz, "y = y0 + (2A/pi)*w/(4(x-xc)^2 + w^2)"),
-    "ExpDecay1": (_expdec1, ["y0", "A1", "t1"], _g_exp1, "y = y0 + A1*exp(-x/t1)"),
-    "ExpDecay2": (_expdec2, ["y0", "A1", "t1", "A2", "t2"], _g_exp2, "y = y0 + A1*exp(-x/t1) + A2*exp(-x/t2)"),
-    "Boltzmann": (_boltzmann, ["A1", "A2", "x0", "dx"], _g_boltz, "y = A2 + (A1-A2)/(1+exp((x-x0)/dx))"),
-    "Power": (_allometric, ["a", "b"], _g_allo, "y = a*x^b"),
-}
-FIT_NAMES = list(FITS) + ["Polynomial"]
-
-
-def fit(name, x, y, yerr=None, order=2):
-    """Least-squares fit; weighted by 1/yerr^2 when yerr is given. Returns a dict."""
-    x, y = np.asarray(x, float), np.asarray(y, float)
-    m = ~(np.isnan(x) | np.isnan(y))
-    if yerr is not None:
-        yerr = np.asarray(yerr, float)
-        m &= ~np.isnan(yerr) & (yerr > 0)
-    x, y = x[m], y[m]
-    s = yerr[m] if yerr is not None else None
-    if name == "Polynomial":
-        def f(xx, *p):
-            return np.polyval(p[::-1], xx)
-        names = [f"B{k}" for k in range(order + 1)]
-        p0 = np.polyfit(x, y, order)[::-1] if len(x) > order else np.ones(order + 1)
-        formula = "y = " + " + ".join(f"B{k}*x^{k}" for k in range(order + 1))
-    else:
-        f, names, guess, formula = FITS[name]
-        p0 = guess(x, y) if len(x) > 1 else np.ones(len(names))
-    k = len(names)
-    if len(x) <= k:
-        raise ValueError(f"{name} needs more than {k} valid points, got {len(x)}")
-    p, cov = curve_fit(f, x, y, p0=p0, sigma=s, absolute_sigma=s is not None, maxfev=20000)
-    resid = y - f(x, *p)
-    ss_res = float(np.sum(resid ** 2))
-    ss_tot = float(np.sum((y - y.mean()) ** 2))
-    dof = len(x) - k
-    r2 = 1 - ss_res / ss_tot if ss_tot else math.nan
-    chi2 = float(np.sum((resid / s) ** 2)) if s is not None else ss_res
-    return {
-        "name": name, "formula": formula, "params": names,
-        "values": [float(v) for v in p], "errors": [float(v) for v in np.sqrt(np.abs(np.diag(cov)))],
-        "N": len(x), "R2": r2, "AdjR2": 1 - (1 - r2) * (len(x) - 1) / dof,
-        "RedChi2": chi2 / dof, "func": lambda xx: f(np.asarray(xx, float), *p),
-        "xmin": float(x.min()), "xmax": float(x.max()),
-    }
-
-
-def fit_report(r, dataset=""):
-    lines = [f"{r['name']} fit  {dataset}".rstrip(), f"  {r['formula']}"]
-    lines += [f"  {n:>4} = {v:.6g} ± {e:.3g}" for n, v, e in zip(r["params"], r["values"], r["errors"])]
-    lines.append(f"  N = {r['N']}   R² = {r['R2']:.6f}   Adj. R² = {r['AdjR2']:.6f}   Reduced χ² = {r['RedChi2']:.4g}")
-    return "\n".join(lines)
-
-
 # ---------------------------------------------------------------- import
 
 def read_rows(path):
@@ -320,104 +207,6 @@ def workbook_from_rows(name, rows):
     return wb
 
 
-# ---------------------------------------------------------------- graphs
-
-COLORS = ["#000000", "#e41a1c", "#1f4fd8", "#1a9850", "#984ea3", "#ff7f00", "#a65628", "#00a0b0"]
-MARKERS = ["s", "o", "^", "v", "D", "<", ">", "p"]
-
-
-def new_graph(name, plots):
-    return {"name": name, "title": "", "plots": plots, "legend": True,
-            "x": {}, "y": {}, "y2": {}}
-
-
-def plot_data(p, books):
-    """(x, y, yerr or None, y Column or None) for one plot entry."""
-    if "ydata" in p:
-        return np.asarray(p["xdata"], float), np.asarray(p["ydata"], float), None, None
-    wb = books[p["book"]]
-    yc = wb.col(p["y"])
-    y = yc.numeric()
-    x = wb.col(p["x"]).numeric() if p.get("x") else np.arange(1, len(y) + 1, dtype=float)
-    n = min(len(x), len(y))
-    e = wb.col(p["yerr"]).numeric() if p.get("yerr") else None
-    if e is not None:
-        e = np.concatenate([e, np.full(max(0, n - len(e)), np.nan)])[:n]
-    return x[:n], y[:n], e, yc
-
-
-def _axis_style(ax):
-    ax.tick_params(direction="in", top=True, right=True, which="both")
-    ax.minorticks_on()
-    for s in ax.spines.values():
-        s.set_linewidth(1.2)
-
-
-def _apply_axis(ax, cfg, which, default_title):
-    title = cfg.get("title") or default_title
-    getattr(ax, f"set_{which}label")(title)
-    if cfg.get("log"):
-        getattr(ax, f"set_{which}scale")("log")
-    lo, hi = cfg.get("min"), cfg.get("max")
-    if lo is not None or hi is not None:
-        getattr(ax, f"set_{which}lim")(lo, hi)
-
-
-def render_graph(fig, g, books):
-    fig.clear()
-    ax = fig.add_subplot(111)
-    _axis_style(ax)
-    ax2 = None
-    titles = {}
-    for k, p in enumerate(g["plots"]):
-        try:
-            x, y, e, yc = plot_data(p, books)
-        except KeyError:
-            continue  # its workbook or column was deleted
-        if p.get("axis") == "right":
-            if ax2 is None:
-                ax2 = ax.twinx()
-                ax2.tick_params(direction="in", which="both")
-            target = ax2
-        else:
-            target = ax
-        color = p.get("color") or COLORS[k % len(COLORS)]
-        label = p.get("label") or (yc.long_name or f"{p['book']} {yc.name}" if yc else "")
-        kind = p.get("kind", "line+symbol")
-        if kind == "column":
-            xs = np.sort(x[~np.isnan(x)])
-            width = 0.7 * (np.min(np.diff(xs)) if len(xs) > 1 and np.min(np.diff(xs)) > 0 else 1)
-            target.bar(x, y, width=width, color=color, edgecolor="black", label=label)
-        else:
-            ls = {"scatter": "", "fit": "-"}.get(kind, "-")
-            mk = "" if kind in ("line", "fit") else MARKERS[k % len(MARKERS)]
-            target.plot(x, y, linestyle=ls, marker=mk, color=color, markersize=6,
-                        linewidth=2 if kind == "fit" else 1.5, label=label)
-        if e is not None:
-            target.errorbar(x, y, yerr=e, fmt="none", ecolor=color, capsize=3, elinewidth=1)
-        if yc is not None:
-            wb = books[p["book"]]
-            side = "y2" if target is ax2 else "y"
-            titles.setdefault(side, yc.label())
-            if p.get("x"):
-                titles.setdefault("x", wb.col(p["x"]).label())
-    _apply_axis(ax, g.get("x", {}), "x", titles.get("x", "X"))
-    _apply_axis(ax, g.get("y", {}), "y", titles.get("y", "Y"))
-    if ax2 is not None:
-        _apply_axis(ax2, g.get("y2", {}), "y", titles.get("y2", "Y2"))
-    if g.get("title"):
-        ax.set_title(g["title"])
-    if g.get("legend", True):
-        h, lab = ax.get_legend_handles_labels()
-        if ax2 is not None:
-            h2, l2 = ax2.get_legend_handles_labels()
-            h, lab = h + h2, lab + l2
-        if h:
-            ax.legend(h, lab, frameon=False)
-    fig.set_layout_engine("tight")  # re-run on every draw, so resizing never clips the labels
-    return ax, ax2
-
-
 # ---------------------------------------------------------------- project files
 
 FORMAT = "plotwise-project"
@@ -443,3 +232,8 @@ def load_project(path):
     if data.get("format") != FORMAT:
         raise ValueError(f"{path} is not a Plotwise project")
     return [Workbook.from_dict(d) for d in data["workbooks"]], data["graphs"]
+
+
+# Re-exported so `core` stays the one import for the model, fitting and graphs.
+from .fitting import FIT_NAMES, FITS, fit, fit_report, initial_guess, model  # noqa: E402,F401
+from .graphs import new_graph, plot_data, render_graph  # noqa: E402,F401

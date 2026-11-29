@@ -87,6 +87,7 @@ def test_delete_column_and_book_under_live_graph(win):
     v.paste("1\t2\t3\n2\t4\t6\n3\t6\t9")
     v.selectAll()
     g = win.plot("line+symbol")
+    win.activate(v.name)  # plotting switches to the graph; go back to the workbook like a user would
     v.selectColumn(1)
     win.delete_columns()
     g.render()

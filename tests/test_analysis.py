@@ -1,0 +1,155 @@
+import numpy as np
+import pytest
+from matplotlib.figure import Figure
+
+from plotwise import analysis as an
+from plotwise import core, fitting, graphs
+
+RNG = np.random.default_rng(3)
+
+
+def test_math_tools():
+    x = np.linspace(0, np.pi, 400)
+    _, cum, total = an.integrate(x, np.sin(x))
+    assert abs(total - 2) < 1e-4
+    xs, d = an.differentiate(x, np.sin(x))
+    assert np.allclose(d[5:-5], np.cos(xs[5:-5]), atol=1e-3)
+    noisy = np.sin(x) + RNG.normal(0, 0.05, x.size)
+    for m in ("Savitzky-Golay", "Adjacent Average", "FFT Filter"):
+        assert np.std(an.smooth(noisy, m, 21) - np.sin(x)) < 0.04, m
+    assert an.smooth([1.0, np.nan, 3.0, 4.0, 5.0], window=3)[1] == pytest.approx(2.0, abs=0.5)
+    assert np.nanmax(an.normalize([1, 2, 4])) == 1
+    assert an.normalize([1, 2, 3], "Range 0-1").tolist() == [0, 0.5, 1]
+    assert np.allclose(an.interpolate([0, 1, 2], [0, 10, 20], [0.5, 1.5]), [5, 15])
+    f, amp = an.fft(np.arange(1000) * 0.01, np.sin(2 * np.pi * 5 * np.arange(1000) * 0.01))
+    assert abs(f[np.argmax(amp)] - 5) < 0.2
+
+
+def test_baselines_and_peaks():
+    x = np.linspace(0, 100, 1000)
+    base = 2 + 0.03 * x
+    peaks = 10 * np.exp(-((x - 30) ** 2) / (2 * 2 ** 2)) + 6 * np.exp(-((x - 70) ** 2) / (2 * 3 ** 2))
+    y = base + peaks + RNG.normal(0, 0.05, x.size)
+    for b in (an.baseline_als(y, 1e6, 0.001), an.baseline_poly(x, y, 1)):
+        assert np.median(np.abs(b - base)) < 0.3
+    found = an.find_peaks(x, y - an.baseline_als(y, 1e6, 0.001))
+    assert [round(p["center"]) for p in found] == [30, 70]
+    assert abs(found[0]["fwhm"] - 2.3548 * 2) < 0.4
+    for shape in ("Gauss", "Lorentz", "Voigt"):
+        r = an.multipeak_fit(x, y - base, shape)
+        assert [round(p["center"]) for p in r["peaks"]] == [30, 70], shape
+        assert r["R2"] > 0.97, shape
+    r = an.multipeak_fit(x, y - base, "Gauss")
+    assert abs(r["peaks"][0]["area"] - 10 * 2 * np.sqrt(2 * np.pi)) / 50 < 0.05
+    assert abs(r["peaks"][0]["fwhm"] - 4.71) < 0.1
+    with pytest.raises(ValueError):
+        an.multipeak_fit(x, np.zeros_like(x))
+
+
+def test_tauc_band_gap():
+    eg = 1.55  # direct gap: (A hv)^2 is linear in hv above Eg
+    wl = np.linspace(500, 1000, 600)
+    hv = 1239.84193 / wl
+    A = np.sqrt(np.clip(hv - eg, 0, None)) / hv
+    h, t = an.tauc(wl, A, 2)
+    gap, _, _ = an.tauc_gap(h, t, 1.7, 2.2)
+    assert abs(gap - eg) < 0.01
+
+
+def test_statistics():
+    a = RNG.normal(10, 1, 200)
+    b = RNG.normal(10.5, 1, 200)
+    d = an.descriptive(a)
+    assert d["N"] == 200 and abs(d["Mean"] - 10) < 0.3 and "Kurtosis" in d
+    assert an.normality(a)["p"] > 0.01
+    assert an.ttest_two(a, b)["p"] < 0.01
+    assert an.ttest_paired(a, a + 0.1 + RNG.normal(0, 0.01, 200))["p"] < 1e-6
+    assert an.ttest_one(a, 10)["p"] > 0.001
+    r = an.anova_oneway([a, b, a + 2])
+    assert r["p"] < 1e-10 and len(r["tukey"]) == 3
+    assert an.correlation(a, 2 * a + 1)["Pearson r"] == pytest.approx(1)
+    c, n, _ = an.frequency(a, 10)
+    assert n.sum() == 200 and len(c) == 10
+    with pytest.raises(ValueError):
+        an.anova_oneway([[1.0], [2.0]])
+
+
+@pytest.mark.parametrize("name", [n for n in fitting.FITS])
+def test_every_builtin_model_fits_its_own_curve(name):
+    f, names, guess, _ = fitting.FITS[name]
+    x = np.linspace(0.5, 10, 300)
+    true = {"Linear": [1, 2], "Gauss": [1, 5, 1.2, 8], "GaussAmp": [1, 5, 0.6, 4], "Lorentz": [0.5, 4, 0.8, 3],
+            "Voigt": [0.2, 5, 3, 0.8, 0.6], "ExpDecay1": [2, 10, 3], "ExpDecay2": [1, 6, 0.8, 4, 5],
+            "ExpGrow1": [1, 0.5, 3], "Boltzmann": [1, 9, 5, 0.7], "Logistic": [1, 9, 4, 3],
+            "Hill": [1, 9, 4, 3], "Sine": [1, 2, 0.5, 1.7], "LogNormal": [0.1, 5, 3, 0.4],
+            "Power": [2, 1.5]}[name]
+    y = f(x, *true) + RNG.normal(0, 0.005, x.size)
+    r = fitting.fit(name, x, y)
+    assert r["R2"] > 0.999, (name, r["values"])
+
+
+def test_fixed_bounds_range_custom_and_band():
+    x = np.linspace(0, 10, 200)
+    y = 3 + 7 * np.exp(-x / 2) + RNG.normal(0, 0.02, x.size)
+    r = fitting.fit("ExpDecay1", x, y, fixed={"y0": 3})
+    assert r["values"][0] == 3 and r["errors"][0] == 0 and abs(r["values"][2] - 2) < 0.05
+    r = fitting.fit("ExpDecay1", x, y, bounds={"t1": (2.5, 5)})
+    assert 2.5 <= r["values"][2] <= 5
+    r = fitting.fit("Custom", x, y, expr="c + a*exp(-x/t)", params=["c", "a", "t"], p0=[1, 5, 1])
+    assert abs(r["values"][2] - 2) < 0.05
+    r = fitting.fit("Linear", x, np.where(x < 5, 2 * x, 100.0), xrange=(0, 4.9))
+    assert abs(r["values"][1] - 2) < 1e-9
+    r = fitting.fit("Linear", x, 1 + 2 * x + RNG.normal(0, 0.1, x.size))
+    band = r["band"](x)
+    assert np.all(band > 0) and band.mean() < 0.05
+    with pytest.raises(ValueError):
+        fitting.fit("Custom", x, y, expr="a*x", params=["x"])
+    with pytest.raises(ValueError):
+        fitting.fit("Linear", x, y, fixed={"a": 1, "b": 2})
+    with pytest.raises(SyntaxError):
+        fitting.custom_model("a*(x", ["a"])
+
+
+@pytest.mark.parametrize("kind", graphs.KINDS)
+def test_every_plot_type_renders(kind):
+    wb = core.Workbook("B", 0)
+    n = 64
+    gx, gy = np.meshgrid(np.arange(8.0), np.arange(8.0))
+    wb.add_column("X").values = list(gx.ravel())
+    wb.add_column("Y").values = list(gy.ravel() + RNG.normal(0, 0.1, n) + 1)
+    wb.add_column("Z").values = list(np.sin(gx.ravel()) * np.cos(gy.ravel()))
+    g = graphs.new_graph("G", [{"book": "B", "x": "A", "y": "B", "z": "C", "kind": kind}],
+                         grid=True, texts=[{"text": "hi", "x": 0.1, "y": 0.9}],
+                         reflines=[{"axis": "y", "value": 2}])
+    fig = Figure()
+    graphs.render_graph(fig, g, {"B": wb})
+    fig.canvas.draw()
+    assert not any("Not drawn" in t.get_text() for t in fig.texts), kind
+
+
+def test_layouts_offsets_polar_and_templates():
+    wb = core.Workbook("B", 0)
+    wb.add_column("X").values = list(np.linspace(0, 6, 50))
+    for k in range(3):
+        wb.add_column("Y").values = list(np.sin(np.linspace(0, 6, 50) + k))
+    plots = [{"book": "B", "x": "A", "y": c, "kind": "line"} for c in "BCD"]
+    for kw in ({"layout": "stack"}, {"offset": 1.5}, {"type": "polar"}):
+        fig = Figure()
+        graphs.render_graph(fig, graphs.new_graph("G", [dict(p) for p in plots], **kw), {"B": wb})
+        fig.canvas.draw()
+    g = graphs.new_graph("G", [dict(p) for p in plots], grid=True, font=14)
+    g["plots"][0]["color"] = "#123456"
+    t = graphs.style_of(g)
+    h = graphs.new_graph("H", [dict(p) for p in plots])
+    graphs.apply_style(h, t)
+    assert h["grid"] and h["font"] == 14 and h["plots"][0]["color"] == "#123456"
+
+
+def test_bad_plot_is_reported_not_fatal():
+    wb = core.Workbook("B", 2)
+    wb.columns[0].values, wb.columns[1].values = [1, 2], [3, 4]
+    g = graphs.new_graph("G", [{"book": "B", "x": "A", "y": "B", "kind": "contour"},
+                               {"book": "B", "x": "A", "y": "B", "kind": "line"}])
+    fig = Figure()
+    graphs.render_graph(fig, g, {"B": wb})
+    assert any("Not drawn" in t.get_text() for t in fig.texts)
