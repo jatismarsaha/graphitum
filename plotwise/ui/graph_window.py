@@ -113,6 +113,8 @@ class GraphView(QWidget):
         self.canvas.draw_idle()
 
     def data_plots(self):
+        if self.spec.get("special"):
+            return []
         return [p for p in self.spec["plots"] if "ydata" not in p and "matrix" not in p]
 
     def xview(self):

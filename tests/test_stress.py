@@ -209,3 +209,46 @@ def test_every_new_window_and_command(win, tmp_path, monkeypatch):
     kinds = sorted({w.kind for w in win.views})
     assert kinds == ["Graph", "Layout", "Matrix", "Notes", "Workbook"], kinds
     assert not [m for k, m in win.seen if k == "critical"], win.seen
+
+
+def test_milestone6_statistics_and_plots(win, monkeypatch):
+    """Every Milestone 6 menu command runs on real data without an error dialog."""
+    from plotwise.ui import main_window as mw
+    rng = np.random.default_rng(4)
+    v = win.views[0]
+    v.paste("\n".join("\t".join(f"{x:.5g}" for x in row) for row in rng.normal([5, 6, 7, 5.5], 1, (30, 4))))
+    for c in v.wb.columns:
+        c.role = "Y"
+    v.model_.refresh()
+    answers = {"Pairwise Comparisons": {"method": "holm"}, "K-Means Clustering": {"k": 2},
+               "Hierarchical Clustering": {"k": 2, "method": "ward"},
+               "Proportion Test": {"k": 7, "n": 10, "p0": "0.5"}}
+    monkeypatch.setattr(mw, "ask", lambda parent, title, fields: answers.get(title))
+    commands = [win.stats_pairwise, win.stats_games_howell, win.stats_chi2, win.stats_proportion,
+                win.stats_pca, win.stats_kmeans, win.stats_hclust, win.plot_qq, win.plot_ecdf,
+                win.plot_scatter_matrix, win.plot_corr_heatmap, win.plot_bland_altman,
+                lambda: win.stats_test2("Mann-Whitney U", mw.multivariate.mann_whitney),
+                lambda: win.stats_test2("Wilcoxon", mw.multivariate.wilcoxon_signed),
+                lambda: win.stats_testk("Kruskal-Wallis", mw.multivariate.kruskal),
+                lambda: win.stats_testk("Friedman", mw.multivariate.friedman, 3),
+                lambda: win.stats_testk("Levene", mw.multivariate.levene),
+                lambda: win.stats_testk("RM ANOVA", mw.multivariate.anova_rm),
+                lambda: win.stats_outlier("Grubbs", mw.multivariate.grubbs)]
+    for cmd in commands:
+        win.activate(v.name)
+        v.selectAll()
+        cmd()
+    for kind in ("grouped column", "stacked column", "stacked area", "ridgeline"):
+        win.activate(v.name)
+        v.selectAll()
+        g = win.plot(kind)
+        g.canvas.draw()
+        assert not any("Not drawn" in t.get_text() for t in g.fig.texts), kind
+    for view in win.views:
+        if hasattr(view, "canvas"):
+            view.canvas.draw()
+            assert not any("Not drawn" in t.get_text() for t in view.fig.texts), view.name
+    assert not [m for k, m in win.seen if k == "critical"], win.seen
+    log = win.log.toPlainText()
+    for word in ("Games-Howell", "PCA", "K-means", "Kruskal-Wallis", "Grubbs", "Proportion"):
+        assert word in log, word

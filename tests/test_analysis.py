@@ -168,13 +168,13 @@ def test_bad_plot_is_reported_not_fatal():
 
 
 def test_aic_bic_prediction_and_residuals():
-    x = np.linspace(0, 10, 100)
-    y = 1 + 2 * x + RNG.normal(0, 0.3, x.size)
+    x = np.linspace(0, 10, 400)  # own seed and many points: BIC's verdict must not depend on test order
+    y = 1 + 2 * x + np.random.default_rng(42).normal(0, 0.3, x.size)
     r1 = fitting.fit("Linear", x, y)
     r3 = fitting.fit("Polynomial", x, y, order=5)
     assert r1["BIC"] < r3["BIC"]  # the simpler true model wins on BIC
     assert np.all(r1["prediction"](x) > r1["band"](x))
-    assert len(r1["residuals"]) == 100 and abs(np.mean(r1["residuals"])) < 0.1
+    assert len(r1["residuals"]) == 400 and abs(np.mean(r1["residuals"])) < 0.1
     assert "AIC" in fitting.fit_report(r1)
 
 
@@ -222,3 +222,22 @@ def test_scales_fonts_insets_residuals_matrix_and_layout_page(tmp_path):
         out = tmp_path / f"page.{ext}"
         graphs.export_page(page, {"G": g, "R": g}, {"B": wb}, str(out), dpi=150)
         assert out.stat().st_size > 1000, ext
+
+
+@pytest.mark.parametrize("size", [(4.5, 3.2), (9, 6)])
+def test_panel_layouts_never_clip_axis_titles(size):
+    """Found on a real Mac: small windows cut off the x title under a residuals panel."""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    wb = core.Workbook("B", 0)
+    wb.add_column("X").values = list(np.linspace(400, 800, 50))
+    wb.add_column("Y").values = list(np.sin(np.linspace(0, 6, 50)))
+    for layout, extra in (("residuals", [{"xdata": [400, 800], "ydata": [0.1, -0.1], "kind": "scatter",
+                                         "residual": True}]), ("stack", [])):
+        plots = [{"book": "B", "x": "A", "y": "B", "kind": "line"}, {"book": "B", "x": "A", "y": "B"}] + extra
+        fig = Figure(figsize=size, dpi=100)
+        FigureCanvasAgg(fig)
+        graphs.render_graph(fig, graphs.new_graph("G", plots, layout=layout), {"B": wb})
+        fig.canvas.draw()
+        r = fig.canvas.get_renderer()
+        assert fig.axes[-1].xaxis.label.get_window_extent(r).y0 >= 0, layout
+        assert fig.axes[0].yaxis.label.get_window_extent(r).x0 >= 0, layout

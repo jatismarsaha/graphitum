@@ -4,8 +4,25 @@ import math
 import matplotlib
 import numpy as np
 from matplotlib.figure import Figure
+from matplotlib.layout_engine import LayoutEngine
 
 from .graph import COLORS, LINESTYLES, MARKER_CYCLE, MARKERS, axis_scale
+
+
+class PanelLayout(LayoutEngine):
+    """Stacked panels: zero gap between panels, outer margins sized in inches from the font,
+    re-applied on every draw so small windows never clip the axis titles."""
+    _adjust_compatible = True
+    _colorbar_gridspec = True
+
+    def __init__(self, fontsize=11, **kw):
+        super().__init__(**kw)
+        self.fs = float(fontsize) / 72  # points -> inches
+
+    def execute(self, fig):
+        w, h = fig.get_size_inches()
+        fig.subplots_adjust(left=min(0.4, 5.6 * self.fs / w), right=1 - min(0.2, 1.4 * self.fs / w),
+                            bottom=min(0.4, 3.9 * self.fs / h), top=1 - min(0.2, 1.6 * self.fs / h), hspace=0)
 
 
 def _pad(a, n):
@@ -147,7 +164,7 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
     elif kind in ("line", "scatter", "line+symbol", "fit"):
         ax.plot(x, y, linestyle="" if kind == "scatter" else ls,
                 marker="" if kind in ("line", "fit") else marker, color=color, markersize=ms,
-                linewidth=lw, alpha=alpha, label=label,
+                linewidth=lw, alpha=alpha, label=label, drawstyle="steps-post" if p.get("step") else "default",
                 markerfacecolor="none" if p.get("hollow") else color)
         xe = _extra(p, books, "xerr", n)
         if e is not None or xe is not None:
@@ -171,6 +188,49 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
                     xerr=e, capsize=3)
             if labels:
                 ax.set_yticks(pos, labels)
+    elif kind in ("grouped column", "stacked column"):
+        labels = _labels(p, books, n)
+        pos = np.arange(n, dtype=float) if labels else np.asarray(x, float)
+        xs = np.sort(pos[np.isfinite(pos)])
+        d = np.diff(xs)
+        step = np.min(d[d > 0]) if (d > 0).any() else 1.0
+        members = [q for q in g["plots"] if q.get("kind") == kind]
+        idx, total = members.index(p), len(members)
+        yv = np.nan_to_num(y)
+        if kind == "grouped column":
+            w = 0.8 * step / total
+            ax.bar(pos - 0.4 * step + w * (idx + 0.5), yv, width=w, color=color, edgecolor="black",
+                   label=label, yerr=e, capsize=2)
+        else:
+            base = getattr(ax, "_pw_base", {}).get(n, np.zeros(n))
+            ax.bar(pos, yv, width=0.7 * step, bottom=base, color=color, edgecolor="black", label=label)
+            ax._pw_base = {n: base + yv}
+        if labels:
+            ax.set_xticks(pos, labels)
+    elif kind == "stacked area":
+        o = np.argsort(x)
+        base = getattr(ax, "_pw_area", {}).get(n, np.zeros(n))
+        top = base + np.nan_to_num(y)
+        ax.fill_between(x[o], base[o], top[o], color=color, alpha=0.7, label=label, linewidth=0)
+        ax._pw_area = {n: top}
+    elif kind == "ridgeline":
+        from scipy.stats import gaussian_kde
+        v = y[np.isfinite(y)]
+        pos = slot()
+        if len(v) > 1 and np.ptp(v) > 0:
+            grid = np.linspace(v.min() - 0.1 * np.ptp(v), v.max() + 0.1 * np.ptp(v), 300)
+            dens = gaussian_kde(v)(grid)
+            dens = 0.9 * dens / dens.max()
+            ax.fill_between(grid, pos, pos + dens, color=color, alpha=0.6, label=label)
+            ax.plot(grid, pos + dens, color="black", linewidth=0.8)
+        ticks = getattr(ax, "_pw_ticks", []) + [(pos, label)]
+        ax._pw_ticks = ticks
+        ax.set_yticks([t for t, _ in ticks], [lab for _, lab in ticks])
+    elif kind == "vectors":  # arrows from the origin, e.g. PCA loadings
+        for xv, yv, lab in zip(x, y, p.get("labels", [""] * n)):
+            ax.annotate("", (xv, yv), (0, 0), arrowprops={"arrowstyle": "->", "color": color, "lw": 1.5})
+            ax.text(xv * 1.08, yv * 1.08, lab, color=color, fontsize=9, ha="center", va="center")
+        ax.plot([], [], color=color, label=label)
     elif kind == "histogram":
         ax.hist(y[np.isfinite(y)], bins=p.get("bins", "auto"), color=color, edgecolor="black",
                 alpha=alpha, label=label)
@@ -237,8 +297,51 @@ def render_graph(fig, g, books, matrices=None):
         return _render(fig, g, books, matrices or {})
 
 
+def _special(fig, g, books):
+    sp = g["special"]
+    fs = float(g.get("font", 11))
+    if sp["kind"] == "scatter matrix":
+        cols = [column(books, p, "y") for p in g["plots"]]
+        k = len(cols)
+        axes = fig.subplots(k, k, squeeze=False)
+        for i in range(k):
+            for j in range(k):
+                ax = axes[i][j]
+                a, b = cols[j].numeric(), cols[i].numeric()
+                n = min(len(a), len(b))
+                if i == j:
+                    v = a[np.isfinite(a)]
+                    ax.hist(v, bins="auto", color=COLORS[2], edgecolor="black")
+                else:
+                    ax.plot(a[:n], b[:n], "o", markersize=3, color=COLORS[(i + j) % len(COLORS)], alpha=0.7)
+                ax.tick_params(labelsize=fs - 3, direction="in")
+                if i == k - 1:
+                    ax.set_xlabel(cols[j].label(), fontsize=fs - 1)
+                if j == 0:
+                    ax.set_ylabel(cols[i].label(), fontsize=fs - 1)
+        fig.set_layout_engine("tight")
+        return axes[0][0], None
+    if sp["kind"] == "dendrogram":
+        from scipy.cluster.hierarchy import dendrogram
+        ax = fig.add_subplot(111)
+        dendrogram(np.asarray(sp["linkage"], float), labels=sp.get("labels"), ax=ax,
+                   color_threshold=sp.get("threshold"))
+        ax.set_ylabel("Distance", fontsize=fs + 1)
+        ax.tick_params(labelsize=fs - 1)
+        fig.set_layout_engine("tight")
+        return ax, None
+    raise ValueError(f"unknown special graph {sp['kind']}")
+
+
 def _render(fig, g, books, matrices):
     fig.clear()
+    if g.get("special"):
+        try:
+            return _special(fig, g, books)
+        except Exception as ex:  # same rule as plots: report, never crash
+            fig.clear()
+            fig.text(0.01, 0.01, f"Not drawn: {ex}", color="#c00000", fontsize=8)
+            return fig.add_subplot(111), None
     fs = float(g.get("font", 11))
     plots = g["plots"]
     kinds = {p.get("kind", "line+symbol") for p in plots}
@@ -295,7 +398,10 @@ def _render(fig, g, books, matrices):
                         titles.setdefault(key, column(books, p, key).label())
                     except KeyError:
                         pass
-    if kinds and kinds <= {"box", "violin"}:  # groups on x, values on y
+    if kinds == {"ridgeline"}:
+        units = {c.units for c in _ycols(plots, books)}
+        titles = {"x": f"Value ({units.pop()})" if len(units) == 1 and "" not in units else "Value", "y": " "}
+    elif kinds and kinds <= {"box", "violin"}:  # groups on x, values on y
         units = {c.units for c in _ycols(plots, books)}
         titles = {"x": " ", "y": f"Value ({units.pop()})" if len(units) == 1 and "" not in units else "Value"}
     elif kinds == {"histogram"}:
@@ -357,5 +463,5 @@ def _render(fig, g, books, matrices):
         fig.text(0.01, 0.01, "Not drawn: " + "; ".join(errors), color="#c00000", fontsize=8)
     if isinstance(fig, Figure):
         # tight layout re-runs on every draw so resizing never clips labels; panels keep zero gap
-        fig.set_layout_engine(None if layout in ("stack", "residuals") else "tight")
+        fig.set_layout_engine(PanelLayout(fs) if layout in ("stack", "residuals") else "tight")
     return ax, ax2

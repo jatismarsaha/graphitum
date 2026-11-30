@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QInputDia
                                QTreeWidgetItem)
 
 from .. import __version__, core, plotting
-from ..analysis import fitting, optics, peaks, signal, stats
+from ..analysis import fitting, multivariate, optics, peaks, signal, stats
 from . import theme
 from .composer import LayoutView
 from .console import Console
@@ -176,6 +176,12 @@ class MainWindow(QMainWindow):
         add(m, "Stacked Panels", lambda: self.plot("line", layout="stack"))
         add(m, "Waterfall (offset lines)", lambda: self.plot("line", waterfall=True))
         add(m, "Polar", lambda: self.plot("line+symbol", type="polar"))
+        ms = m.addMenu("Statistical")
+        add(ms, "Q-Q (Normal Probability) Plot", self.plot_qq)
+        add(ms, "Empirical CDF", self.plot_ecdf)
+        add(ms, "Scatter Matrix", self.plot_scatter_matrix)
+        add(ms, "Correlation Heatmap", self.plot_corr_heatmap)
+        add(ms, "Bland-Altman Plot", self.plot_bland_altman)
         mm = m.addMenu("From Matrix")
         for k in plotting.MATRIX_KINDS:
             add(mm, f"Matrix {k}", lambda k=k: self.plot_matrix(k))
@@ -222,6 +228,31 @@ class MainWindow(QMainWindow):
         add(m, "One-Way ANOVA (with Tukey)", self.stats_anova)
         add(m, "Two-Way ANOVA...", self.stats_anova2)
         add(m, "Correlation (Pearson, Spearman)", self.stats_corr)
+        m.addSeparator()
+        mn = m.addMenu("Nonparametric Tests")
+        add(mn, "Mann-Whitney U (2 groups)", lambda: self.stats_test2("Mann-Whitney U", multivariate.mann_whitney))
+        add(mn, "Wilcoxon Signed-Rank (paired)",
+            lambda: self.stats_test2("Wilcoxon signed-rank", multivariate.wilcoxon_signed))
+        add(mn, "Kolmogorov-Smirnov (2 groups)", lambda: self.stats_test2("Kolmogorov-Smirnov", multivariate.ks_two))
+        add(mn, "Kruskal-Wallis (2+ groups)", lambda: self.stats_testk("Kruskal-Wallis", multivariate.kruskal))
+        add(mn, "Friedman (repeated measures)", lambda: self.stats_testk("Friedman", multivariate.friedman, 3))
+        mo = m.addMenu("Variance and Outliers")
+        add(mo, "Levene Equal-Variance Test", lambda: self.stats_testk("Levene", multivariate.levene))
+        add(mo, "F-Test for Two Variances", lambda: self.stats_test2("F-test", multivariate.f_test))
+        add(mo, "Grubbs Outlier Test", lambda: self.stats_outlier("Grubbs", multivariate.grubbs))
+        add(mo, "Dixon Q Outlier Test", lambda: self.stats_outlier("Dixon Q", multivariate.dixon_q))
+        ma = m.addMenu("ANOVA Extras")
+        add(ma, "Repeated-Measures ANOVA",
+            lambda: self.stats_testk("Repeated-measures ANOVA", multivariate.anova_rm))
+        add(ma, "Pairwise Comparisons (corrected)...", self.stats_pairwise)
+        add(ma, "Games-Howell Post-hoc", self.stats_games_howell)
+        mc = m.addMenu("Counts")
+        add(mc, "Chi-Square Independence (selected columns = table)", self.stats_chi2)
+        add(mc, "Proportion Test...", self.stats_proportion)
+        mv_ = m.addMenu("Multivariate")
+        add(mv_, "Principal Component Analysis", self.stats_pca)
+        add(mv_, "K-Means Clustering...", self.stats_kmeans)
+        add(mv_, "Hierarchical Clustering (dendrogram)...", self.stats_hclust)
 
         m = mb.addMenu("&Tools")
         add(m, "Tauc Plot (UV-Vis band gap)...", self.tauc_dialog)
@@ -679,7 +710,7 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------- plotting
     def plot_specs(self, v, cols, kind, double_y=False):
-        if kind in ("box", "violin", "histogram"):  # distributions: every selected numeric column is a group
+        if kind in plotting.DISTRIBUTION_KINDS:  # distributions: every selected numeric column is a group
             ys = [c for c in cols if c.role not in ("Label", "Disregard", "yErr", "xErr")] or                  [c for c in v.wb.columns if c.role == "Y"]
             return [{"book": v.wb.name, "sheet": v.wb.sheet.name, "y": y.name, "x": None, "kind": kind}
                     for y in ys]
@@ -1169,6 +1200,172 @@ class MainWindow(QMainWindow):
         r = stats.correlation(cols[0].numeric(), cols[1].numeric())
         self.say(f"Correlation {cols[0].label()} vs {cols[1].label()}: " +
                  ", ".join(f"{k} = {x:.5g}" for k, x in r.items()))
+
+    # ---------------------------------------------------------- more statistics
+    def _say_test(self, name, cols, r):
+        parts = [f"{k} = {v:.5g}" for k, v in r.items() if k != "p" and isinstance(v, (int, float))]
+        self.say(f"{name}: {', '.join(c.label() for c in cols)}\n  " + ", ".join(parts)
+                 + (f", p {pfmt(r['p'])}" if "p" in r else ""))
+
+    def stats_test2(self, name, fn):
+        v, cols = self._stat_cols(2)
+        self._say_test(name, cols[:2], fn(cols[0].numeric(), cols[1].numeric()))
+
+    def stats_testk(self, name, fn, minimum=2):
+        v, cols = self._stat_cols(minimum)
+        self._say_test(name, cols, fn([c.numeric() for c in cols]))
+
+    def stats_outlier(self, name, fn):
+        v, cols = self._stat_cols()
+        for c in cols:
+            r = fn(c.numeric())
+            stat = next(k for k in ("G", "Q") if k in r)
+            self.say(f"{name} test on {c.label()}: most extreme value {r['value']:.6g}, {stat} = {r[stat]:.4g}, "
+                     f"critical = {r['critical']:.4g} -> {'OUTLIER' if r['outlier'] else 'not an outlier'} (alpha = 0.05)")
+
+    def stats_pairwise(self):
+        v, cols = self._stat_cols(2)
+        r = ask(self, "Pairwise Comparisons", [("method", "Correction", ["holm", "bonferroni", "sidak", "fdr_bh"])])
+        if r:
+            rows = multivariate.pairwise([c.numeric() for c in cols], r["method"])
+            self.say(f"Pairwise Welch t-tests, {r['method']} correction:\n" + "\n".join(
+                f"  {cols[i].label()} vs {cols[j].label()}: diff = {d:.5g}, p {pfmt(p)}, adjusted p {pfmt(q)}"
+                for i, j, d, p, q in rows))
+
+    def stats_games_howell(self):
+        v, cols = self._stat_cols(2)
+        rows = multivariate.games_howell([c.numeric() for c in cols])
+        self.say("Games-Howell post-hoc:\n" + "\n".join(
+            f"  {cols[i].label()} vs {cols[j].label()}: diff = {d:.5g}, p {pfmt(p)}" for i, j, d, p in rows))
+
+    def stats_chi2(self):
+        v, cols = self._stat_cols(2)
+        n = min(len(c) for c in cols)
+        r = multivariate.chi2_independence(np.column_stack([c.data[:n] for c in cols]))
+        self._say_test("Chi-square independence", cols, r)
+
+    def stats_proportion(self):
+        r = ask(self, "Proportion Test", [("k", "Successes", 0), ("n", "Trials", 10),
+                                          ("p0", "Expected proportion", "0.5")])
+        if r:
+            if r["n"] < 1 or not 0 <= r["k"] <= r["n"]:
+                raise UserError("Successes must be between 0 and the number of trials.")
+            t = multivariate.proportion_test(r["k"], r["n"], num_or_none(r["p0"]) or 0.5)
+            self.say(f"Proportion test: {r['k']}/{r['n']} = {t['proportion']:.4g} vs {r['p0']}, p {pfmt(t['p'])}, "
+                     f"95% CI [{t['CI low']:.4g}, {t['CI high']:.4g}]")
+
+    def stats_pca(self):
+        v, cols = self._stat_cols(2)
+        r = multivariate.pca([c.numeric() for c in cols])
+        k = len(cols)
+        self.say("PCA (standardized): explained variance " +
+                 ", ".join(f"PC{i + 1} {e:.1f}%" for i, e in enumerate(r["explained"])))
+        self.results_book("PCA", [("Variable", "Label", [c.label() for c in cols])] +
+                          [(f"PC{i + 1} loading", "Y", r["loadings"][:, i].tolist()) for i in range(k)])
+        sb = self.results_book("Scores", [("Row", "Label", [str(i + 1) for i in r["rows"]])] +
+                               [(f"PC{i + 1} ({r['explained'][i]:.1f}%)", "X" if i == 0 else "Y",
+                                 r["scores"][:, i].tolist()) for i in range(k)])
+        sb.selectColumn(2)
+        g = self.plot("scatter")
+        self.snapshot(g)
+        scale = float(np.abs(r["scores"][:, :2]).max() / max(np.abs(r["loadings"][:, :2]).max(), 1e-12)) * 0.8
+        g.spec["plots"].append({"xdata": (r["loadings"][:, 0] * scale).tolist(),
+                                "ydata": (r["loadings"][:, 1] * scale).tolist(), "kind": "vectors",
+                                "labels": [c.long_name or c.name for c in cols], "color": "#e41a1c",
+                                "label": "Loadings"})
+        g.spec["reflines"] = [{"axis": "x", "value": 0}, {"axis": "y", "value": 0}]
+        g.spec["title"] = "PCA biplot"
+        g.render()
+        return r
+
+    def _cluster_result(self, v, labels, rows, name):
+        out = [None] * v.wb.nrows()
+        for r_, lab in zip(rows, labels):
+            out[r_] = float(lab)
+        self.snapshot(v)
+        c = v.wb.add_column("Label")
+        c.long_name, c.values = name, out
+        v.model_.refresh()
+        self.say(f"{name}: " + ", ".join(f"cluster {k}: {int(np.sum(labels == k))} rows" for k in np.unique(labels)))
+
+    def stats_kmeans(self):
+        v, cols = self._stat_cols(2)
+        r = ask(self, "K-Means Clustering", [("k", "Number of clusters", 3)])
+        if r:
+            res = multivariate.kmeans([c.numeric() for c in cols], max(2, r["k"]))
+            self._cluster_result(v, res["labels"], res["rows"], f"K-means cluster (k={r['k']})")
+
+    def stats_hclust(self):
+        v, cols = self._stat_cols(2)
+        r = ask(self, "Hierarchical Clustering", [("k", "Number of clusters", 3),
+                                                  ("method", "Linkage", ["ward", "average", "complete", "single"])])
+        if r:
+            res = multivariate.hierarchical([c.numeric() for c in cols], max(2, r["k"]), r["method"])
+            self._cluster_result(v, res["labels"], res["rows"], f"Hierarchical cluster (k={r['k']})")
+            return self.new_graph(plotting.new_graph(self.unique("Graph"), [], legend=False, special={
+                "kind": "dendrogram", "linkage": res["linkage"].tolist(),
+                "labels": [str(i + 1) for i in res["rows"]]}))
+
+    # ---------------------------------------------------------- statistical plots
+    def plot_qq(self):
+        v, cols = self._stat_cols()
+        plots = []
+        for k, c in enumerate(cols):
+            th, ob, slope, inter, rr = multivariate.qq_points(c.numeric())
+            color = plotting.COLORS[k % len(plotting.COLORS)]
+            plots += [{"xdata": th.tolist(), "ydata": ob.tolist(), "kind": "scatter", "color": color,
+                       "label": c.label()},
+                      {"xdata": [float(th[0]), float(th[-1])],
+                       "ydata": [inter + slope * float(th[0]), inter + slope * float(th[-1])],
+                       "kind": "fit", "color": color, "linestyle": "dash",
+                       "label": f"Normal reference (r = {rr:.4f})"}]
+        return self.new_graph(plotting.new_graph(self.unique("Graph"), plots,
+                                                 x={"title": "Theoretical normal quantile"},
+                                                 y={"title": "Ordered value"}, title="Normal probability (Q-Q) plot"))
+
+    def plot_ecdf(self):
+        v, cols = self._stat_cols()
+        plots = []
+        for k, c in enumerate(cols):
+            xs, ys = multivariate.ecdf(c.numeric())
+            plots.append({"xdata": xs.tolist(), "ydata": ys.tolist(), "kind": "line", "step": True,
+                          "color": plotting.COLORS[k % len(plotting.COLORS)], "label": c.label()})
+        return self.new_graph(plotting.new_graph(self.unique("Graph"), plots, x={"title": "Value"},
+                                                 y={"title": "Cumulative probability"}))
+
+    def plot_scatter_matrix(self):
+        v, cols = self._stat_cols(2)
+        plots = [{"book": v.wb.name, "sheet": v.wb.sheet.name, "y": c.name} for c in cols]
+        return self.new_graph(plotting.new_graph(self.unique("Graph"), plots, special={"kind": "scatter matrix"}))
+
+    def plot_corr_heatmap(self):
+        v, cols = self._stat_cols(2)
+        mat = np.asarray(stats.correlation_matrix([c.numeric() for c in cols]))
+        k = len(cols)
+        self.new_matrix(core.Matrix(self.unique("Corr"), mat, 1, k, 1, k, "Pearson r"))
+        g = self.plot_matrix("heatmap")
+        g.spec["cmap"] = "RdBu_r"
+        g.spec["x"] = {"title": "Variable"}
+        g.spec["y"] = {"title": "Variable"}
+        g.spec["texts"] = [{"text": f"{i + 1} = {c.label()}", "x": 0.01, "y": 0.97 - 0.05 * i, "size": 8}
+                           for i, c in enumerate(cols)]
+        g.render()
+        return g
+
+    def plot_bland_altman(self):
+        v, cols = self._stat_cols(2)
+        mean, diff, bias, lo, hi = multivariate.bland_altman(cols[0].numeric(), cols[1].numeric())
+        self.say(f"Bland-Altman {cols[0].label()} vs {cols[1].label()}: bias = {bias:.5g}, "
+                 f"limits of agreement = {lo:.5g} to {hi:.5g}")
+        return self.new_graph(plotting.new_graph(
+            self.unique("Graph"), [{"xdata": mean.tolist(), "ydata": diff.tolist(), "kind": "scatter",
+                                    "label": "Measurements"}],
+            x={"title": f"Mean of {cols[0].label()} and {cols[1].label()}"},
+            y={"title": f"{cols[0].label()} - {cols[1].label()}"},
+            reflines=[{"axis": "y", "value": bias, "color": "#1f4fd8"},
+                      {"axis": "y", "value": lo, "color": "#e41a1c"},
+                      {"axis": "y", "value": hi, "color": "#e41a1c"}],
+            texts=[{"text": f"bias {bias:.4g}; 95% limits {lo:.4g} to {hi:.4g}", "x": 0.02, "y": 0.95, "size": 9}]))
 
     # ---------------------------------------------------------- tools
     def tauc_dialog(self):

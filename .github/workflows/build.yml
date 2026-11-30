@@ -1,4 +1,4 @@
-name: macOS build
+name: Build and test (macOS + Windows)
 
 on:
   push:
@@ -55,3 +55,44 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: Plotwise-${{ matrix.arch }}.dmg
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install ".[test]" pyinstaller
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -q
+      - name: Real-window check (drives the app and saves screenshots)
+        run: python tools/screenshots.py windows-screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-screenshots
+          path: windows-screenshots
+      - name: Build Plotwise.exe
+        run: pyinstaller --windowed --noconfirm --name Plotwise --collect-all lmfit --collect-submodules statsmodels --collect-data matplotlib run_plotwise.py
+      - name: Smoke-test the built app
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\Plotwise\Plotwise.exe -PassThru
+          Start-Sleep 20
+          if ($p.HasExited) { throw "Plotwise.exe exited early with code $($p.ExitCode)" }
+          Stop-Process $p
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist\Plotwise -DestinationPath Plotwise-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Plotwise-windows
+          path: Plotwise-windows.zip
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Plotwise-windows.zip

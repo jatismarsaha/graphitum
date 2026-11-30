@@ -1,0 +1,48 @@
+# Plotwise roadmap
+
+Goal: a complete, free scientific graphing and analysis app for macOS, covering the full workflow that
+commercial desktop packages offer. Each milestone ships only after its tests pass on real Apple Silicon
+and Intel Macs in CI.
+
+Status: ✅ done · 🔨 in progress · ⏳ planned
+
+## Done (v0.1 – v0.3)
+- ✅ Workbooks: sheets, Long Name/Units/Comments/F(x) rows, column roles, million-row grid, import/export
+- ✅ 16 plot types, double-Y, stacked panels, waterfall, polar, insets, residuals panel, templates
+- ✅ Properties inspector, data reader, Layout Composer, 600 dpi and vector export
+- ✅ Fitting (14 models, polynomial, custom, fixed/limits, bands, AIC/BIC), peaks, baselines, smoothing, FFT
+- ✅ Descriptive stats, normality, t-tests, one- and two-way ANOVA, correlation
+- ✅ Project files, undo/redo, Python console, dark/light theme, macOS builds
+
+## Milestone 6: Statistics and statistical graphs 🔨
+- Nonparametric tests: Mann-Whitney, Wilcoxon signed-rank, Kruskal-Wallis, Friedman, Kolmogorov-Smirnov
+- Outlier tests (Grubbs, Dixon Q), variance tests (Levene, F-test), chi-square, proportion tests
+- Repeated-measures ANOVA, post-hoc comparisons (Bonferroni, Holm, Games-Howell)
+- Multivariate: PCA (scores, loadings, biplot), K-means, hierarchical clustering with dendrogram
+- Statistical plots: Q-Q / probability plot, CDF, scatter matrix, grouped and stacked columns,
+  stacked area, ridgeline, correlation heatmap, Bland-Altman
+
+## Milestone 7: More graph types and on-canvas editing ⏳
+- Ternary, polar heatmap, wind rose, radar/spider, vector/quiver, streamline, Sankey, waterfall 3D,
+  3D bars, error-band line, lollipop, bubble map, broken axes, double-X
+- Drag legends and text on the canvas, click a curve to select and edit it, axis breaks
+- Multi-layer graphs with linked axes; merge and extract graphs
+
+## Milestone 8: Fitting depth ⏳
+- Function library to ~100 models (peak, growth, sigmoid, rational, exponential, waveform, pharmacology)
+- Global fitting with shared parameters across datasets; concatenated fits
+- Weighting methods, robust regression, orthogonal distance regression, implicit and surface (XYZ) fitting
+- Model comparison (F-test, AIC/BIC ranking), fit with X and Y errors, fitting-function builder
+- Peak Analyzer: guided baseline → find → fit → report, 25+ peak shapes
+
+## Milestone 9: Data handling and batch work ⏳
+- Import: HDF5, NetCDF, MATLAB .mat, SPC, JCAMP-DX, instrument ASCII themes; drag-and-drop folders
+- Batch processing: apply an analysis template to many files and collect results in a summary sheet
+- Data masking, filtering, row statistics, pivot/stack/unstack, conditional formatting
+- Graph digitiser (from images), image import and basic image processing
+
+## Milestone 10: Professional polish ⏳
+- Signed and notarised macOS app with auto-update
+- Report sheets, PowerPoint/Word export, slide show
+- Plugin/app system for community extensions; Python scripting API documented
+- Localisation, accessibility review, user manual and tutorials

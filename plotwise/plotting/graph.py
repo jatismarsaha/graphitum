@@ -6,8 +6,10 @@ MARKERS = {"square": "s", "circle": "o", "up triangle": "^", "down triangle": "v
            "star": "*", "hexagon": "h", "plus": "+", "cross": "x", "none": ""}
 MARKER_CYCLE = ["square", "circle", "up triangle", "down triangle", "diamond", "star", "hexagon", "plus"]
 LINESTYLES = {"solid": "-", "dash": "--", "dot": ":", "dash-dot": "-.", "none": ""}
-KINDS = ["line", "scatter", "line+symbol", "column", "bar", "area", "histogram", "box", "violin",
-         "pie", "bubble", "color map", "contour", "heatmap", "3D scatter", "3D surface"]
+KINDS = ["line", "scatter", "line+symbol", "column", "bar", "area", "grouped column", "stacked column",
+         "stacked area", "histogram", "box", "violin", "ridgeline", "pie", "bubble", "color map", "contour",
+         "heatmap", "3D scatter", "3D surface"]
+DISTRIBUTION_KINDS = ("box", "violin", "histogram", "ridgeline")
 NEEDS_Z = {"bubble", "color map", "contour", "heatmap", "3D scatter", "3D surface"}
 MATRIX_KINDS = ["heatmap", "contour", "3D surface"]
 CMAPS = ["viridis", "plasma", "inferno", "magma", "cividis", "turbo", "coolwarm", "RdBu_r", "jet", "gray"]
