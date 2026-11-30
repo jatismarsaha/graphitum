@@ -241,3 +241,32 @@ def test_panel_layouts_never_clip_axis_titles(size):
         r = fig.canvas.get_renderer()
         assert fig.axes[-1].xaxis.label.get_window_extent(r).y0 >= 0, layout
         assert fig.axes[0].yaxis.label.get_window_extent(r).x0 >= 0, layout
+
+
+def test_milestone7_geometry_is_correct():
+    """Ternary points land where the fractions say; wind-rose sectors add up to 100%."""
+    wb = core.Workbook("T", 0)
+    wb.add_column("X").values = [1, 0, 0, 1]
+    wb.add_column("Y").values = [0, 1, 0, 1]
+    wb.add_column("Z").values = [0, 0, 1, 2]
+    fig = Figure()
+    graphs.render_graph(fig, graphs.new_graph("G", [{"book": "T", "x": "A", "y": "B", "z": "C", "kind": "ternary"}]),
+                        {"T": wb})
+    xs, ys = next(ln for ln in fig.axes[0].get_lines() if ln.get_marker() not in ("None", "")).get_data()
+    h = np.sqrt(3) / 2
+    assert np.allclose(xs, [0, 1, 0.5, 0.25 + 0.5 / 2]) and np.allclose(ys, [0, 0, h, 0.5 * h])
+    rng = np.random.default_rng(2)
+    wb2 = core.Workbook("W", 0)
+    wb2.add_column("X").values = list(rng.uniform(0, 360, 500))
+    wb2.add_column("Y").values = list(rng.gamma(2, 2, 500))
+    fig = Figure()
+    graphs.render_graph(fig, graphs.new_graph("G", [{"book": "W", "x": "A", "y": "B", "kind": "wind rose"}]),
+                        {"W": wb2})
+    heights = sum(p.get_height() for p in fig.axes[0].patches)
+    assert abs(heights - 100) < 1e-6
+    g = graphs.new_graph("G", [{"book": "W", "x": "A", "y": "B", "kind": "line"},
+                               {"book": "W", "x": "A", "y": "B", "kind": "scatter", "axis": "top"}],
+                         legend_xy=[0.1, 0.9])
+    fig = Figure()
+    graphs.render_graph(fig, g, {"W": wb2})
+    assert len(fig.axes) == 2 and fig.axes[0].get_legend() is not None

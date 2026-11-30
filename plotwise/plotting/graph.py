@@ -7,10 +7,11 @@ MARKERS = {"square": "s", "circle": "o", "up triangle": "^", "down triangle": "v
 MARKER_CYCLE = ["square", "circle", "up triangle", "down triangle", "diamond", "star", "hexagon", "plus"]
 LINESTYLES = {"solid": "-", "dash": "--", "dot": ":", "dash-dot": "-.", "none": ""}
 KINDS = ["line", "scatter", "line+symbol", "column", "bar", "area", "grouped column", "stacked column",
-         "stacked area", "histogram", "box", "violin", "ridgeline", "pie", "bubble", "color map", "contour",
-         "heatmap", "3D scatter", "3D surface"]
+         "stacked area", "error band", "lollipop", "histogram", "box", "violin", "ridgeline", "pie", "bubble",
+         "color map", "contour", "heatmap", "vector", "radar", "wind rose", "ternary", "3D scatter", "3D surface",
+         "3D bars", "3D waterfall"]
 DISTRIBUTION_KINDS = ("box", "violin", "histogram", "ridgeline")
-NEEDS_Z = {"bubble", "color map", "contour", "heatmap", "3D scatter", "3D surface"}
+NEEDS_Z = {"bubble", "color map", "contour", "heatmap", "3D scatter", "3D surface", "3D bars", "vector", "ternary"}
 MATRIX_KINDS = ["heatmap", "contour", "3D surface"]
 CMAPS = ["viridis", "plasma", "inferno", "magma", "cividis", "turbo", "coolwarm", "RdBu_r", "jet", "gray"]
 LEGEND_LOCS = ["best", "upper right", "upper left", "lower left", "lower right", "center right",
@@ -34,7 +35,7 @@ def axis_scale(cfg):
     return cfg.get("scale") or ("log10" if cfg.get("log") else "linear")
 
 
-TEMPLATE_KEYS = ("legend", "legend_loc", "grid", "font", "font_family", "ticks", "minor", "offset",
+TEMPLATE_KEYS = ("legend", "legend_loc", "legend_xy", "grid", "font", "font_family", "ticks", "minor", "offset",
                  "layout", "type", "cmap", "x", "y", "y2")
 PLOT_STYLE_KEYS = ("color", "marker", "linestyle", "linewidth", "size", "kind", "hollow")
 

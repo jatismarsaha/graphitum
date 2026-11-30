@@ -231,6 +231,64 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
             ax.annotate("", (xv, yv), (0, 0), arrowprops={"arrowstyle": "->", "color": color, "lw": 1.5})
             ax.text(xv * 1.08, yv * 1.08, lab, color=color, fontsize=9, ha="center", va="center")
         ax.plot([], [], color=color, label=label)
+    elif kind == "error band":
+        o = np.argsort(x)
+        ax.plot(x[o], y[o], color=color, linewidth=lw, label=label)
+        if e is not None:
+            ax.fill_between(x[o], (y - e)[o], (y + e)[o], color=color, alpha=0.2, linewidth=0)
+    elif kind == "lollipop":
+        ax.vlines(x, 0, y, color=color, linewidth=lw)
+        ax.plot(x, y, linestyle="", marker=marker or "o", color=color, markersize=ms, label=label)
+    elif kind == "vector":  # X, Y, angle (degrees, Z column), magnitude (second Z column)
+        ang = np.deg2rad(need_z())
+        mag = _extra(p, books, "m", n)
+        mag = np.ones(n) if mag is None else mag
+        ax.quiver(x, y, mag * np.cos(ang), mag * np.sin(ang), angles="xy", scale_units="xy", scale=1,
+                  color=color, label=label, width=0.004)
+    elif kind == "3D bars":
+        z = need_z()
+        ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
+        ux, uy = np.unique(x[ok]), np.unique(y[ok])
+        dx = 0.7 * (np.min(np.diff(ux)) if len(ux) > 1 else 1)
+        dy = 0.7 * (np.min(np.diff(uy)) if len(uy) > 1 else 1)
+        cm = matplotlib.colormaps[cmap]
+        zr = np.ptp(z[ok]) or 1
+        ax.bar3d(x[ok] - dx / 2, y[ok] - dy / 2, np.zeros(ok.sum()), dx, dy, z[ok],
+                 color=cm((z[ok] - z[ok].min()) / zr), shade=True)
+    elif kind == "3D waterfall":
+        ax.plot(x, np.full(n, float(k)), y, color=color, linewidth=lw, label=label)
+        ax.fill_between(x, float(k), y, x, float(k), np.nanmin(y), color=color, alpha=0.15)  # 3D fill (mpl >= 3.10)
+    elif kind == "radar":
+        labels = _labels(p, books, n) or [fmt_value(v) for v in x]
+        ang = np.linspace(0, 2 * np.pi, n, endpoint=False)
+        ax.plot(np.r_[ang, ang[:1]], np.r_[y, y[:1]], color=color, linewidth=lw, label=label, marker="o")
+        ax.fill(np.r_[ang, ang[:1]], np.r_[y, y[:1]], color=color, alpha=0.15)
+        ax.set_xticks(ang, labels)
+    elif kind == "wind rose":  # X = direction (degrees), Y = speed
+        ok = np.isfinite(x) & np.isfinite(y)
+        d, v = np.mod(x[ok], 360), y[ok]
+        sectors = 16
+        width = 2 * np.pi / sectors
+        sec = np.floor(((d + 360 / sectors / 2) % 360) / (360 / sectors)).astype(int)
+        edges = np.unique(np.quantile(v, [0, 0.25, 0.5, 0.75, 1.0])) if len(v) else np.array([0, 1])
+        base = np.zeros(sectors)
+        cm = matplotlib.colormaps[cmap]
+        for i in range(len(edges) - 1):
+            sel = (v >= edges[i]) & ((v < edges[i + 1]) | (i == len(edges) - 2))
+            cnt = np.bincount(sec[sel], minlength=sectors) / max(len(v), 1) * 100
+            ax.bar(np.arange(sectors) * width, cnt, width=width * 0.95, bottom=base,
+                   color=cm(i / max(len(edges) - 2, 1)), edgecolor="white",
+                   label=f"{edges[i]:.3g}-{edges[i + 1]:.3g}")
+            base += cnt
+        ax.set_theta_zero_location("N")
+        ax.set_theta_direction(-1)
+    elif kind == "ternary":  # X, Y, Z = three components; normalised to fractions
+        z = need_z()
+        tot = x + y + z
+        with np.errstate(all="ignore"):
+            b, c = y / tot, z / tot
+        ax.plot(b + c / 2, c * np.sqrt(3) / 2, linestyle="", marker=marker or "o", color=color,
+                markersize=ms, label=label)
     elif kind == "histogram":
         ax.hist(y[np.isfinite(y)], bins=p.get("bins", "auto"), color=color, edgecolor="black",
                 alpha=alpha, label=label)
@@ -291,6 +349,32 @@ def _ycols(plots, books):
     return out
 
 
+def _ternary_frame(ax, plots, books, fs):
+    """Triangle, 10% grid lines and corner labels for a ternary plot (A left, B right, C top)."""
+    h = np.sqrt(3) / 2
+    ax.plot([0, 1, 0.5, 0], [0, 0, h, 0], color="black", linewidth=1.2)
+    for f in np.arange(0.1, 1.0, 0.1):
+        for p0, p1 in (((f / 2, f * h), (1 - f / 2, f * h)),               # constant C
+                       ((f, 0), (f + (1 - f) / 2, (1 - f) * h)),            # constant B
+                       ((1 - f, 0), ((1 - f) / 2, (1 - f) * h))):           # constant A
+            ax.plot([p0[0], p1[0]], [p0[1], p1[1]], color="#cccccc", linewidth=0.6, zorder=0)
+    names = ["A", "B", "C"]
+    p = next((q for q in plots if "ydata" not in q), None)
+    if p is not None:
+        for i, key in enumerate(("x", "y", "z")):
+            try:
+                names[i] = column(books, p, key).label()
+            except KeyError:
+                pass
+    ax.text(-0.03, -0.05, names[0], ha="right", fontsize=fs)
+    ax.text(1.03, -0.05, names[1], ha="left", fontsize=fs)
+    ax.text(0.5, h + 0.04, names[2], ha="center", fontsize=fs)
+    ax.set_aspect("equal")
+    ax.set_xlim(-0.15, 1.15)
+    ax.set_ylim(-0.1, h + 0.12)
+    ax.axis("off")
+
+
 def render_graph(fig, g, books, matrices=None):
     """Draw a graph spec. A bad plot is reported on the canvas, never fatal."""
     with matplotlib.rc_context({"font.family": g.get("font_family", "DejaVu Sans")}):
@@ -346,7 +430,8 @@ def _render(fig, g, books, matrices):
     plots = g["plots"]
     kinds = {p.get("kind", "line+symbol") for p in plots}
     is3d = any(k.startswith("3D") for k in kinds)
-    polar = g.get("type") == "polar" and not is3d
+    polar = (g.get("type") == "polar" or bool(kinds & {"radar", "wind rose"})) and not is3d
+    ternary = kinds == {"ternary"}
     flat = not (is3d or polar)
     data_idx = [i for i, p in enumerate(plots) if "ydata" not in p]
     layout = g.get("layout", "single") if flat else "single"
@@ -374,6 +459,11 @@ def _render(fig, g, books, matrices):
             target = axes[min(panel, len(axes) - 1)]
         elif layout == "residuals" and p.get("residual"):
             target = axes[1]
+        elif p.get("axis") == "top" and flat:  # double-X: a second x axis along the top
+            if getattr(ax, "_pw_top", None) is None:
+                ax._pw_top = ax.twiny()
+                ax._pw_top.tick_params(direction=g.get("ticks", "in"), which="both", labelsize=fs)
+            target = ax._pw_top
         elif p.get("axis") == "right" and flat:
             if ax2 is None:
                 ax2 = ax.twinx()
@@ -407,7 +497,9 @@ def _render(fig, g, books, matrices):
     elif kinds == {"histogram"}:
         cols = _ycols(plots, books)
         titles = {"x": cols[0].label() if len(cols) == 1 else "Value", "y": "Count"}
-    if "pie" not in kinds and not polar:
+    if ternary:
+        _ternary_frame(ax, plots, books, fs)
+    elif "pie" not in kinds and not polar:
         _apply_axis(axes[-1], g.get("x", {}), "x", titles.get("x", "X"), fs)
         if layout != "stack":
             _apply_axis(ax, g.get("y", {}), "y", titles.get("y", "Y"), fs)
@@ -419,6 +511,9 @@ def _render(fig, g, books, matrices):
             _apply_axis(ax2, g.get("y2", {}), "y", titles.get("y2", "Y2"), fs)
         if is3d:
             ax.set_zlabel(titles.get("z", "Z"), fontsize=fs + 1)
+        top = getattr(ax, "_pw_top", None)
+        if top is not None:
+            _apply_axis(top, g.get("x2", {}), "x", titles.get("x2", "X2"), fs)
     if g.get("grid"):
         for a in axes:
             a.grid(True, which="major", alpha=0.35)
@@ -431,8 +526,9 @@ def _render(fig, g, books, matrices):
             v, color=r.get("color", "#777777"), linestyle="--", linewidth=1)
     for t in g.get("texts", []):
         try:
-            ax.text(float(t["x"]), float(t["y"]), t["text"], transform=ax.transAxes,
-                    fontsize=float(t.get("size", fs)), color=t.get("color", "black"))
+            art = ax.text(float(t["x"]), float(t["y"]), t["text"], transform=ax.transAxes,
+                          fontsize=float(t.get("size", fs)), color=t.get("color", "black"))
+            art._pw_text = g["texts"].index(t)
         except (KeyError, TypeError, ValueError):
             continue
     for ins in g.get("insets", []) if flat else []:
@@ -458,7 +554,9 @@ def _render(fig, g, books, matrices):
                 h2, l2 = ax2.get_legend_handles_labels()
                 h, lab = h + h2, lab + l2
             if h:
-                a.legend(h, lab, frameon=False, loc=loc, fontsize=fs)
+                xy = g.get("legend_xy")
+                a.legend(h, lab, frameon=False, fontsize=fs,
+                         loc="upper left" if xy else loc, bbox_to_anchor=tuple(xy) if xy else None)
     if errors:
         fig.text(0.01, 0.01, "Not drawn: " + "; ".join(errors), color="#c00000", fontsize=8)
     if isinstance(fig, Figure):

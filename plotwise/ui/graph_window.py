@@ -40,6 +40,9 @@ class GraphView(QWidget):
         lay.addWidget(self.canvas)
         self.canvas.mpl_connect("button_press_event", self._click)
         self.canvas.mpl_connect("motion_notify_event", self._readout)
+        self.canvas.mpl_connect("button_release_event", self._dropped)
+        self.canvas.mpl_connect("pick_event", self._picked)
+        self._drag = None
         self._marks = []
         self.render()
 
@@ -67,8 +70,50 @@ class GraphView(QWidget):
                 self._clear_marks()
 
     def _readout(self, ev):
+        self._motion_drag(ev)
         if ev.inaxes is not None and ev.xdata is not None:
             self.main.statusBar().showMessage(f"x = {ev.xdata:.6g}    y = {ev.ydata:.6g}")
+
+    def _picked(self, ev):
+        """Start dragging a text label (legends drag on their own)."""
+        if hasattr(ev.artist, "_pw_text") and not self._busy():
+            self._drag = ev.artist
+
+    def _busy(self):
+        return any(self.tools[k].isChecked() for k in ("pan", "zoom", "reader"))
+
+    def _dropped(self, ev):
+        """Save where a dragged legend or text label ended up, so it stays there after a redraw."""
+        changed = False
+        if self._drag is not None and ev.inaxes is not None:
+            ax = self._drag.axes
+            x, y = ax.transAxes.inverted().transform((ev.x, ev.y))
+            t = self.spec["texts"][self._drag._pw_text]
+            if (round(t["x"], 4), round(t["y"], 4)) != (round(float(x), 4), round(float(y), 4)):
+                self.main.snapshot(self)
+                t["x"], t["y"] = round(float(x), 4), round(float(y), 4)
+                changed = True
+        self._drag = None
+        for ax in self.fig.axes:
+            leg = ax.get_legend()
+            if leg is not None and getattr(leg, "_pw_moved", False):
+                bb = leg.get_window_extent()
+                x0, y1 = ax.transAxes.inverted().transform((bb.x0, bb.y1))
+                xy = [round(float(x0), 4), round(float(y1), 4)]
+                if self.spec.get("legend_xy") != xy:
+                    self.main.snapshot(self)
+                    self.spec["legend_xy"] = xy
+                    changed = True
+                leg._pw_moved = False
+        if changed:
+            self.main.touch()
+            self.render()
+
+    def _motion_drag(self, ev):
+        if self._drag is not None and ev.x is not None:
+            ax = self._drag.axes
+            self._drag.set_position(ax.transAxes.inverted().transform((ev.x, ev.y)))
+            self.canvas.draw_idle()
 
     def _click(self, ev):
         if ev.dblclick:
@@ -110,6 +155,20 @@ class GraphView(QWidget):
     def render(self):
         self._marks = []
         plotting.render_graph(self.fig, self.spec, self.main.books, self.main.matrices)
+        for ax in self.fig.axes:
+            for t in ax.texts:
+                if hasattr(t, "_pw_text"):
+                    t.set_picker(True)
+            leg = ax.get_legend()
+            if leg is not None:
+                leg.set_draggable(True)
+                d = leg._draggable
+                orig = d.finalize_offset
+
+                def finalize(orig=orig, leg=leg):
+                    orig()
+                    leg._pw_moved = True
+                d.finalize_offset = finalize
         self.canvas.draw_idle()
 
     def data_plots(self):

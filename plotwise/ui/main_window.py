@@ -175,6 +175,7 @@ class MainWindow(QMainWindow):
                 m.addSeparator()
         m.addSeparator()
         add(m, "Double-Y Axis", lambda: self.plot("line+symbol", double_y=True))
+        add(m, "Double-X Axis", self.plot_double_x)
         add(m, "Stacked Panels", lambda: self.plot("line", layout="stack"))
         add(m, "Waterfall (offset lines)", lambda: self.plot("line", waterfall=True))
         add(m, "Polar", lambda: self.plot("line+symbol", type="polar"))
@@ -809,6 +810,8 @@ class MainWindow(QMainWindow):
         ys = [c for c in cols if c.role == "Y"] or [c for c in v.wb.columns if c.role == "Y"]
         sel_x = next((c for c in cols if c.role == "X"), None)
         z = next((c for c in cols if c.role == "Z"), None) or next((c for c in v.wb.columns if c.role == "Z"), None)
+        zs = [c for c in (cols or v.wb.columns) if c.role == "Z"] or [c for c in v.wb.columns if c.role == "Z"]
+        m = zs[1] if len(zs) > 1 else None  # vector plots: second Z column = magnitude
         if kind in plotting.NEEDS_Z and z is None:
             raise UserError(f"A {kind} plot needs a Z column: select a column and use Column → Set as Z.")
         plots = []
@@ -817,7 +820,7 @@ class MainWindow(QMainWindow):
             e, xe = v.wb.err_for(y), v.wb.err_for(y, "xErr")
             plots.append({"book": v.wb.name, "sheet": v.wb.sheet.name, "y": y.name, "x": x.name if x else None,
                           "yerr": e.name if e else None, "xerr": xe.name if xe else None,
-                          "z": z.name if z else None, "kind": kind,
+                          "z": z.name if z else None, "m": m.name if m else None, "kind": kind,
                           "axis": "right" if double_y and k > 0 else "left"})
         return plots
 
@@ -830,6 +833,17 @@ class MainWindow(QMainWindow):
             ys = [plotting.plot_data(p, self.books)[1] for p in plots]
             graph_opts["offset"] = float(np.nanmax([np.nanmax(y) - np.nanmin(y) for y in ys])) * 0.6 or 1.0
         return self.new_graph(plotting.new_graph(self.unique("Graph"), plots, **graph_opts))
+
+    def plot_double_x(self):
+        g = self.plot("line+symbol")
+        plots = g.data_plots()
+        if len(plots) < 2:
+            raise UserError("Select two Y columns: the second one is drawn against a top X axis.")
+        self.snapshot(g)
+        for p in plots[1:]:
+            p["axis"] = "top"
+        g.render()
+        return g
 
     def plot_matrix(self, kind):
         mv = self.need(MatrixView)

@@ -252,3 +252,26 @@ def test_milestone6_statistics_and_plots(win, monkeypatch):
     log = win.log.toPlainText()
     for word in ("Games-Howell", "PCA", "K-means", "Kruskal-Wallis", "Grubbs", "Proportion"):
         assert word in log, word
+
+
+def test_drag_legend_and_text_are_saved(win):
+    from types import SimpleNamespace
+    v = win.views[0]
+    v.paste("1\t2\n2\t4\n3\t9")
+    v.selectColumn(1)
+    g = win.plot("line")
+    g.spec["texts"] = [{"text": "Sample A", "x": 0.1, "y": 0.9}]
+    g.render()
+    g.canvas.draw()
+    ax = g.fig.axes[0]
+    art = next(t for t in ax.texts if hasattr(t, "_pw_text"))
+    g._picked(SimpleNamespace(artist=art))
+    px, py = ax.transAxes.transform((0.6, 0.3))
+    g._dropped(SimpleNamespace(inaxes=ax, x=px, y=py))
+    assert g.spec["texts"][0]["x"] == pytest.approx(0.6, abs=1e-3)
+    leg = g.fig.axes[0].get_legend()
+    leg._pw_moved = True
+    g._dropped(SimpleNamespace(inaxes=None, x=None, y=None))
+    assert g.spec.get("legend_xy") is not None
+    win.undo()
+    assert g.spec.get("legend_xy") is None
