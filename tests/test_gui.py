@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from plotwise import app as pw
+from plotwise.ui import main_window as pw
+from plotwise.ui.graph_window import GraphView
 
 
 @pytest.fixture(scope="module")
@@ -34,6 +35,29 @@ def test_workflow(qapp, tmp_path):
     assert w.save_as(proj)
     w.dirty = False
     w.open_project(proj)
-    assert len(w.books) == 2 and any(isinstance(x, pw.GraphView) for x in w.views)
+    assert len(w.books) == 2 and any(isinstance(x, GraphView) for x in w.views)
     w.dirty = False
     w.close()
+
+
+def test_paste_on_header_rows_never_eats_data(qapp):
+    """Qt puts the cursor on the Long Name row when a window gets focus; a pasted block must
+    still land in data rows, with leading text lines used as Long Name / Units."""
+    w = pw.MainWindow()
+    v = w.views[0]
+    v.table.setCurrentIndex(v.model_.index(0, 0))
+    v.paste("1\t10\n2\t20\n3\t30")
+    assert v.wb.columns[0].values == [1.0, 2.0, 3.0] and v.wb.columns[0].formula == ""
+    w2 = pw.MainWindow()
+    v2 = w2.views[0]
+    v2.table.setCurrentIndex(v2.model_.index(0, 0))
+    v2.paste("Voltage\tCurrent\nV\tmA\n0.1\t5\n0.2\t6")
+    a, b = v2.wb.columns[:2]
+    assert (a.long_name, a.units, b.long_name, b.units) == ("Voltage", "V", "Current", "mA")
+    assert a.values == [0.1, 0.2] and b.values == [5.0, 6.0]
+    v2.table.setCurrentIndex(v2.model_.index(3, 1))  # a single cell on F(x) is a deliberate formula
+    v2.paste("A*2")
+    assert b.formula == "A*2"
+    for x in (w, w2):
+        x.dirty = False
+        x.close()

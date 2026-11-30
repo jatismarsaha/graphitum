@@ -116,6 +116,9 @@ ICONS = {
     "zoom": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21M10.5 7.5v6M7.5 10.5h6"/>',
     "copy": '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
     "axes": '<path d="M4 20V4M4 20h16M4 4l-2 3M4 4l2 3M20 20l-3-2M20 20l-3 2"/>',
+    "reader": '<circle cx="12" cy="12" r="7"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/>',
+    "layout": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/>',
+    "note": '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h7"/>',
     "smooth": '<path d="M2 14l2-3 2 4 2-6 2 5 2-3" opacity="0.5"/><path d="M2 15c4-6 8 2 12-3s5-2 8-2"/>',
 }
 

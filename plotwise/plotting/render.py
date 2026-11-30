@@ -1,49 +1,37 @@
-"""Graph specs (plain dicts, saved in projects) and their matplotlib rendering."""
-import json
+"""Draw a graph spec into a Matplotlib figure (or a sub-figure of a layout page)."""
 import math
 
+import matplotlib
 import numpy as np
+from matplotlib.figure import Figure
 
-COLORS = ["#000000", "#e41a1c", "#1f4fd8", "#1a9850", "#984ea3", "#ff7f00", "#a65628", "#00a0b0"]
-MARKERS = {"square": "s", "circle": "o", "up triangle": "^", "down triangle": "v", "diamond": "D",
-           "star": "*", "hexagon": "h", "plus": "+", "cross": "x", "none": ""}
-MARKER_CYCLE = ["square", "circle", "up triangle", "down triangle", "diamond", "star", "hexagon", "plus"]
-LINESTYLES = {"solid": "-", "dash": "--", "dot": ":", "dash-dot": "-.", "none": ""}
-KINDS = ["line", "scatter", "line+symbol", "column", "bar", "area", "histogram", "box", "violin",
-         "pie", "bubble", "color map", "contour", "heatmap", "3D scatter", "3D surface"]
-NEEDS_Z = {"bubble", "color map", "contour", "heatmap", "3D scatter", "3D surface"}
-CMAPS = ["viridis", "plasma", "inferno", "magma", "cividis", "turbo", "coolwarm", "RdBu_r", "jet", "gray"]
-LEGEND_LOCS = ["best", "upper right", "upper left", "lower left", "lower right", "center right",
-               "upper center", "lower center", "center", "none"]
-
-
-def new_graph(name, plots, **kw):
-    g = {"name": name, "title": "", "plots": plots, "legend": True, "legend_loc": "best",
-         "grid": False, "font": 11, "offset": 0.0, "layout": "single", "type": "cartesian",
-         "cmap": "viridis", "x": {}, "y": {}, "y2": {}, "texts": [], "reflines": []}
-    g.update(kw)
-    return g
+from .graph import COLORS, LINESTYLES, MARKER_CYCLE, MARKERS, axis_scale
 
 
 def _pad(a, n):
+    a = np.asarray(a, float)
     return np.concatenate([a, np.full(max(0, n - len(a)), np.nan)])[:n]
+
+
+def column(books, p, key):
+    """The Column a plot entry refers to (book, optional sheet, column name)."""
+    return books[p["book"]].sheet_named(p.get("sheet")).col(p[key])
 
 
 def plot_data(p, books):
     """(x, y, yerr or None, y Column or None) for one plot entry."""
     if "ydata" in p:
         return np.asarray(p["xdata"], float), np.asarray(p["ydata"], float), None, None
-    wb = books[p["book"]]
-    yc = wb.col(p["y"])
+    yc = column(books, p, "y")
     y = yc.numeric()
-    x = wb.col(p["x"]).numeric() if p.get("x") else np.arange(1, len(y) + 1, dtype=float)
+    x = column(books, p, "x").numeric() if p.get("x") else np.arange(1, len(y) + 1, dtype=float)
     n = min(len(x), len(y))
-    e = _pad(wb.col(p["yerr"]).numeric(), n) if p.get("yerr") else None
+    e = _pad(column(books, p, "yerr").data, n) if p.get("yerr") else None
     return x[:n], y[:n], e, yc
 
 
 def _extra(p, books, key, n):
-    return _pad(books[p["book"]].col(p[key]).numeric(), n) if p.get(key) and "ydata" not in p else None
+    return _pad(column(books, p, key).data, n) if p.get(key) and "ydata" not in p else None
 
 
 def fmt_value(v):
@@ -55,8 +43,8 @@ def fmt_value(v):
 def _labels(p, books, n):
     if "ydata" in p or not p.get("x"):
         return None
-    c = books[p["book"]].col(p["x"])
-    return [fmt_value(v) for v in c.values[:n]] if c.role == "Label" else None
+    c = column(books, p, "x")
+    return [fmt_value(c.get(i)) for i in range(n)] if c.role == "Label" else None
 
 
 def grid_xyz(x, y, z, n=200):
@@ -77,24 +65,63 @@ def grid_xyz(x, y, z, n=200):
     return gx, gy, griddata((x, y), z, (GX, GY), method="linear")
 
 
-def _axis_style(ax, fs):
-    ax.tick_params(direction="in", top=True, right=True, which="both", labelsize=fs)
-    ax.minorticks_on()
+def _recip(v):
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return 1.0 / np.asarray(v, float)
+
+
+def _set_scale(ax, which, scale):
+    setter = getattr(ax, f"set_{which}scale")
+    if scale == "log10":
+        setter("log")
+    elif scale == "ln":
+        setter("log", base=np.e)
+    elif scale == "reciprocal":
+        setter("function", functions=(_recip, _recip))
+
+
+def _style_axes(ax, g, fs):
+    ax.tick_params(direction=g.get("ticks", "in"), top=True, right=True, which="both", labelsize=fs,
+                   labelfontfamily=g.get("font_family", "DejaVu Sans"))
+    if g.get("minor", True):
+        ax.minorticks_on()
+    else:
+        ax.minorticks_off()
     for s in ax.spines.values():
         s.set_linewidth(1.2)
 
 
 def _apply_axis(ax, cfg, which, default_title, fs):
     getattr(ax, f"set_{which}label")(cfg.get("title") or default_title, fontsize=fs + 1)
-    if cfg.get("log"):
-        getattr(ax, f"set_{which}scale")("log")
+    _set_scale(ax, which, axis_scale(cfg))
     lo, hi = cfg.get("min"), cfg.get("max")
     if lo is not None or hi is not None:
         getattr(ax, f"set_{which}lim")(lo, hi)
 
 
-def _draw(ax, p, k, books, g, fig, slot):
+def _draw_matrix(ax, p, matrices, g, fig):
+    m = matrices[p["matrix"]]
+    gx, gy = m.axes()
+    kind, cmap = p.get("kind", "heatmap"), g.get("cmap", "viridis")
+    if kind == "3D surface":
+        GX, GY = np.meshgrid(gx, gy)
+        cs = ax.plot_surface(GX, GY, m.z, cmap=cmap, linewidth=0, antialiased=True)
+        fig.colorbar(cs, ax=ax, shrink=0.6)
+        return
+    if kind == "contour":
+        lv = int(p.get("levels", 12))
+        cs = ax.contourf(gx, gy, m.z, levels=lv, cmap=cmap)
+        ax.contour(gx, gy, m.z, levels=lv, colors="black", linewidths=0.4)
+    else:
+        cs = ax.pcolormesh(gx, gy, m.z, cmap=cmap, shading="auto")
+    fig.colorbar(cs, ax=ax, label=m.long_name or m.name)
+
+
+def _draw(ax, p, k, books, g, fig, slot, matrices):
     """Draw one plot entry. Returns its y Column (for axis titles) or None."""
+    if "matrix" in p:
+        _draw_matrix(ax, p, matrices, g, fig)
+        return None
     x, y, e, yc = plot_data(p, books)
     n = len(y)
     kind = p.get("kind", "line+symbol")
@@ -172,7 +199,7 @@ def _draw(ax, p, k, books, g, fig, slot):
                    edgecolors="black", label=label)
     elif kind == "color map":
         sc = ax.scatter(x, y, c=need_z(), cmap=cmap, s=ms * 6, label=label)
-        fig.colorbar(sc, ax=ax, label=books[p["book"]].col(p["z"]).label())
+        fig.colorbar(sc, ax=ax, label=column(books, p, "z").label())
     elif kind in ("contour", "heatmap"):
         gx, gy, Z = grid_xyz(x, y, need_z())
         if kind == "contour":
@@ -181,7 +208,7 @@ def _draw(ax, p, k, books, g, fig, slot):
             ax.contour(gx, gy, Z, levels=lv, colors="black", linewidths=0.4)
         else:
             cs = ax.pcolormesh(gx, gy, Z, cmap=cmap, shading="auto")
-        fig.colorbar(cs, ax=ax, label=books[p["book"]].col(p["z"]).label())
+        fig.colorbar(cs, ax=ax, label=column(books, p, "z").label())
     elif kind == "3D scatter":
         ax.scatter(x, y, need_z(), color=color, s=ms * 4, label=label, depthshade=True)
     elif kind == "3D surface":
@@ -194,57 +221,78 @@ def _draw(ax, p, k, books, g, fig, slot):
     return yc
 
 
-def render_graph(fig, g, books):
-    """Draw a graph spec into a matplotlib figure. A bad plot is reported, never fatal."""
+def render_graph(fig, g, books, matrices=None):
+    """Draw a graph spec. A bad plot is reported on the canvas, never fatal."""
+    with matplotlib.rc_context({"font.family": g.get("font_family", "DejaVu Sans")}):
+        return _render(fig, g, books, matrices or {})
+
+
+def _render(fig, g, books, matrices):
     fig.clear()
     fs = float(g.get("font", 11))
     plots = g["plots"]
     kinds = {p.get("kind", "line+symbol") for p in plots}
     is3d = any(k.startswith("3D") for k in kinds)
     polar = g.get("type") == "polar" and not is3d
+    flat = not (is3d or polar)
     data_idx = [i for i, p in enumerate(plots) if "ydata" not in p]
-    stack = g.get("layout") == "stack" and not is3d and not polar and len(data_idx) > 1
-    if stack:
+    layout = g.get("layout", "single") if flat else "single"
+    if layout == "stack" and len(data_idx) < 2:
+        layout = "single"
+    if layout == "stack":
         axes = list(fig.subplots(len(data_idx), 1, sharex=True, squeeze=False)[:, 0])
         fig.subplots_adjust(hspace=0)
+    elif layout == "residuals":
+        gs = fig.add_gridspec(2, 1, height_ratios=[3, 1], hspace=0)
+        top = fig.add_subplot(gs[0])
+        axes = [top, fig.add_subplot(gs[1], sharex=top)]
+        top.tick_params(labelbottom=False)
     else:
         axes = [fig.add_subplot(111, projection="3d" if is3d else ("polar" if polar else None))]
-    if not (is3d or polar):
+    if flat:
         for a in axes:
-            _axis_style(a, fs)
+            _style_axes(a, g, fs)
     ax, ax2 = axes[0], None
     titles, errors = {}, []
     slots = iter(range(1, 10 ** 6))
     for k, p in enumerate(plots):
-        if stack:
+        if layout == "stack":
             panel = p.get("panel", data_idx.index(k) if k in data_idx else 0)
             target = axes[min(panel, len(axes) - 1)]
-        elif p.get("axis") == "right" and not (is3d or polar):
+        elif layout == "residuals" and p.get("residual"):
+            target = axes[1]
+        elif p.get("axis") == "right" and flat:
             if ax2 is None:
                 ax2 = ax.twinx()
-                ax2.tick_params(direction="in", which="both", labelsize=fs)
+                ax2.tick_params(direction=g.get("ticks", "in"), which="both", labelsize=fs)
             target = ax2
         else:
             target = ax
         try:
-            yc = _draw(target, p, k, books, g, fig, lambda: next(slots))
+            yc = _draw(target, p, k, books, g, fig, lambda: next(slots), matrices)
         except KeyError:
-            continue  # its workbook or column was deleted
+            continue  # its workbook, sheet, column or matrix was deleted
         except Exception as ex:  # one bad plot must not blank the graph
             errors.append(f"{p.get('label') or p.get('y', '?')}: {ex}")
             continue
         if yc is not None:
-            wb = books[p["book"]]
-            if stack:
+            if layout == "stack":
                 target.set_ylabel(yc.label(), fontsize=fs + 1)
             titles.setdefault("y2" if target is ax2 else "y", yc.label())
             for key in ("x", "z"):
                 if p.get(key):
-                    titles.setdefault(key, wb.col(p[key]).label())
+                    try:
+                        titles.setdefault(key, column(books, p, key).label())
+                    except KeyError:
+                        pass
     if "pie" not in kinds and not polar:
         _apply_axis(axes[-1], g.get("x", {}), "x", titles.get("x", "X"), fs)
-        if not stack:
+        if layout != "stack":
             _apply_axis(ax, g.get("y", {}), "y", titles.get("y", "Y"), fs)
+        if layout == "residuals":
+            axes[1].set_ylabel("Residual", fontsize=fs)
+            axes[1].axhline(0, color="#777777", linewidth=1)
+            ax.set_xlabel("")
         if ax2 is not None:
             _apply_axis(ax2, g.get("y2", {}), "y", titles.get("y2", "Y2"), fs)
         if is3d:
@@ -265,11 +313,24 @@ def render_graph(fig, g, books):
                     fontsize=float(t.get("size", fs)), color=t.get("color", "black"))
         except (KeyError, TypeError, ValueError):
             continue
+    for ins in g.get("insets", []) if flat else []:
+        try:
+            iax = ax.inset_axes(ins.get("bounds", [0.58, 0.55, 0.38, 0.38]))
+            _style_axes(iax, g, fs - 2)
+            for k, p in enumerate(ins.get("plots", [])):
+                _draw(iax, p, k, books, g, fig, lambda: next(slots), matrices)
+            for which in ("x", "y"):
+                cfg = ins.get(which, {})
+                _set_scale(iax, which, axis_scale(cfg))
+                if cfg.get("min") is not None or cfg.get("max") is not None:
+                    getattr(iax, f"set_{which}lim")(cfg.get("min"), cfg.get("max"))
+        except Exception as ex:
+            errors.append(f"inset: {ex}")
     if g.get("title"):
         axes[0].set_title(g["title"], fontsize=fs + 2)
     loc = g.get("legend_loc", "best")
     if g.get("legend", True) and loc != "none" and "pie" not in kinds:
-        for a in (axes if stack else [ax]):
+        for a in (axes if layout == "stack" else [ax]):
             h, lab = a.get_legend_handles_labels()
             if a is ax and ax2 is not None:
                 h2, l2 = ax2.get_legend_handles_labels()
@@ -278,25 +339,7 @@ def render_graph(fig, g, books):
                 a.legend(h, lab, frameon=False, loc=loc, fontsize=fs)
     if errors:
         fig.text(0.01, 0.01, "Not drawn: " + "; ".join(errors), color="#c00000", fontsize=8)
-    # tight layout re-runs on every draw so resizing never clips labels; stacked panels keep zero gap
-    fig.set_layout_engine(None if stack else "tight")
+    if isinstance(fig, Figure):
+        # tight layout re-runs on every draw so resizing never clips labels; panels keep zero gap
+        fig.set_layout_engine(None if layout in ("stack", "residuals") else "tight")
     return ax, ax2
-
-
-TEMPLATE_KEYS = ("legend", "legend_loc", "grid", "font", "offset", "layout", "type", "cmap", "x", "y", "y2")
-PLOT_STYLE_KEYS = ("color", "marker", "linestyle", "linewidth", "size", "kind", "hollow")
-
-
-def style_of(g):
-    """A graph's look without its data: what a template stores."""
-    t = {k: g[k] for k in TEMPLATE_KEYS if k in g}
-    t["plot_styles"] = [{k: p[k] for k in PLOT_STYLE_KEYS if k in p} for p in g["plots"] if "ydata" not in p]
-    return json.loads(json.dumps(t))
-
-
-def apply_style(g, t):
-    for k in TEMPLATE_KEYS:
-        if k in t:
-            g[k] = json.loads(json.dumps(t[k]))
-    for p, s in zip([p for p in g["plots"] if "ydata" not in p], t.get("plot_styles", [])):
-        p.update({k: v for k, v in s.items() if k in PLOT_STYLE_KEYS})

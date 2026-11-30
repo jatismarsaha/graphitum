@@ -1,13 +1,14 @@
 """Curve fitting: built-in models, polynomial, user formulas, fixed parameters,
 limits, weights, fit ranges and confidence bands."""
+import keyword
 import math
 
 import numpy as np
 from scipy import stats
-from scipy.optimize import curve_fit
+import lmfit
 from scipy.special import voigt_profile
 
-from .core import SAFE
+from ..core.formula import SAFE
 
 _RT = np.sqrt(np.pi / 2)
 
@@ -151,7 +152,7 @@ def custom_model(expr, params):
     if not params:
         raise ValueError("list the parameter names, e.g. a, t, c")
     for p in params:
-        if not p.isidentifier() or p == "x":
+        if not p.isidentifier() or keyword.iskeyword(p) or p == "x":
             raise ValueError(f"bad parameter name {p!r}")
     code = compile(expr.replace("^", "**"), "<fit function>", "eval")
 
@@ -190,9 +191,17 @@ def initial_guess(name, x, y, order=2, expr=None, params=None):
         return names, [1.0] * len(names)
 
 
+def _lm_model(f, names):
+    """An lmfit Model with explicit parameter names around f(x, *params)."""
+    src = f"def _model(x, {', '.join(names)}):\n    return _f(x, {', '.join(names)})\n"
+    ns = {"_f": f}
+    exec(src, ns)  # names are checked identifiers (built-in tables or custom_model)
+    return lmfit.Model(ns["_model"], independent_vars=["x"])
+
+
 def fit(name, x, y, yerr=None, order=2, p0=None, fixed=None, bounds=None,
         expr=None, params=None, xrange=None):
-    """Least-squares fit; weighted by 1/yerr^2 when yerr is given.
+    """Least-squares fit (lmfit, Levenberg-Marquardt); weighted by 1/yerr^2 when yerr is given.
 
     fixed: {param: value} held constant; bounds: {param: (lo, hi)}, None = open;
     xrange: (lo, hi) fits only that part of the data. Returns a dict.
@@ -220,45 +229,38 @@ def fit(name, x, y, yerr=None, order=2, p0=None, fixed=None, bounds=None,
     if len(x) <= k:
         raise ValueError(f"{name} needs more than {k} valid points, got {len(x)}")
     with np.errstate(all="ignore"):
-        full = np.array(p0 if p0 is not None else guess(x, y), float)
-    for nm, v in fixed.items():
-        full[names.index(nm)] = v
-    lo = np.full(k, -np.inf)
-    hi = np.full(k, np.inf)
-    for j, i in enumerate(free):
-        b = (bounds or {}).get(names[i])
-        if b:
-            lo[j] = -np.inf if b[0] is None else b[0]
-            hi[j] = np.inf if b[1] is None else b[1]
-    if np.any(lo >= hi):
-        raise ValueError("a lower limit is not below its upper limit")
-    start = full[free]
-    bounded = bool(np.isfinite(lo).any() or np.isfinite(hi).any())
-    if bounded:  # a start outside its limits is moved just inside
-        span = np.where(np.isfinite(hi - lo), (hi - lo) * 1e-6, 1e-6)
-        start = np.clip(start, lo + span, hi - span)
-
-    def g(xx, *q):
-        pp = full.copy()
-        pp[free] = q
-        return f(xx, *pp)
-
+        start = np.array(p0 if p0 is not None else guess(x, y), float)
+    if not np.all(np.isfinite(start)):
+        start = np.where(np.isfinite(start), start, 1.0)
+    lm = _lm_model(f, names)
+    pars = lm.make_params()
+    for i, nm in enumerate(names):
+        lo, hi = (bounds or {}).get(nm) or (None, None)
+        lo = -np.inf if lo is None else lo
+        hi = np.inf if hi is None else hi
+        if lo >= hi:
+            raise ValueError(f"the lower limit of {nm} is not below its upper limit")
+        v = fixed.get(nm, start[i])
+        if nm not in fixed and not lo < v < hi:  # a start outside its limits is moved just inside
+            span = (hi - lo) * 1e-6 if np.isfinite(hi - lo) else 1e-6
+            v = min(max(v, lo + span), hi - span)
+        pars[nm].set(value=v, vary=nm not in fixed, min=lo, max=hi)
     with np.errstate(all="ignore"):
-        q, cov = curve_fit(g, x, y, p0=start, sigma=s, absolute_sigma=s is not None,
-                           bounds=(lo, hi) if bounded else (-np.inf, np.inf), maxfev=20000)
-    p = full.copy()
-    p[free] = q
-    errors = np.zeros(len(names))
-    errors[free] = np.sqrt(np.abs(np.diag(cov)))
+        res = lm.fit(y, pars, x=x, weights=None if s is None else 1 / s, scale_covar=s is None,
+                     nan_policy="raise", max_nfev=20000)
+    p = np.array([res.params[nm].value for nm in names])
+    errors = np.array([res.params[nm].stderr or 0.0 for nm in names], float)
+    errors[[i for i, nm in enumerate(names) if nm in fixed]] = 0.0
+    cov = res.covar if res.covar is not None else np.full((k, k), np.nan)
     resid = y - f(x, *p)
     ss_res = float(np.sum(resid ** 2))
     ss_tot = float(np.sum((y - y.mean()) ** 2))
     dof = len(x) - k
     r2 = 1 - ss_res / ss_tot if ss_tot else math.nan
     chi2 = float(np.sum((resid / s) ** 2)) if s is not None else ss_res
+    t = stats.t.ppf(0.975, dof)
 
-    def band(xx, level=0.95):
-        """Half-width of the confidence band of the fitted curve (delta method)."""
+    def _var(xx):
         xx = np.asarray(xx, float)
         J = np.empty((len(xx), k))
         for j, i in enumerate(free):
@@ -267,15 +269,24 @@ def fit(name, x, y, yerr=None, order=2, p0=None, fixed=None, bounds=None,
             up[i] += h
             dn[i] -= h
             J[:, j] = (f(xx, *up) - f(xx, *dn)) / (2 * h)
-        var = np.einsum("ij,jk,ik->i", J, cov, J)
-        return stats.t.ppf((1 + level) / 2, dof) * np.sqrt(np.abs(var))
+        return np.abs(np.einsum("ij,jk,ik->i", J, cov, J))
+
+    def band(xx, level=0.95):
+        """Half-width of the confidence band of the fitted curve (delta method)."""
+        return stats.t.ppf((1 + level) / 2, dof) * np.sqrt(_var(xx))
+
+    def prediction(xx, level=0.95):
+        """Half-width of the prediction band: where new measurements are expected."""
+        return stats.t.ppf((1 + level) / 2, dof) * np.sqrt(_var(xx) + ss_res / dof)
 
     return {
         "name": name, "formula": formula, "params": names, "fixed": sorted(fixed),
         "values": [float(v) for v in p], "errors": [float(v) for v in errors],
         "N": len(x), "dof": dof, "R2": r2, "AdjR2": 1 - (1 - r2) * (len(x) - 1) / dof,
-        "RedChi2": chi2 / dof, "RSS": ss_res,
-        "func": lambda xx: f(np.asarray(xx, float), *p), "band": band,
+        "RedChi2": chi2 / dof, "RSS": ss_res, "AIC": float(res.aic), "BIC": float(res.bic),
+        "converged": bool(res.success), "message": str(res.message),
+        "x": x, "residuals": resid, "t": float(t),
+        "func": lambda xx: f(np.asarray(xx, float), *p), "band": band, "prediction": prediction,
         "xmin": float(x.min()), "xmax": float(x.max()),
     }
 
@@ -286,4 +297,7 @@ def fit_report(r, dataset=""):
         lines.append(f"  {n:>6} = {v:.6g}" + ("  (fixed)" if n in r.get("fixed", []) else f" ± {e:.3g}"))
     lines.append(f"  N = {r['N']}   R² = {r['R2']:.6f}   Adj. R² = {r['AdjR2']:.6f}   "
                  f"Reduced χ² = {r['RedChi2']:.4g}")
+    if "AIC" in r:
+        lines.append(f"  AIC = {r['AIC']:.5g}   BIC = {r['BIC']:.5g}"
+                     + ("" if r.get("converged", True) else f"   ⚠ not converged: {r['message']}"))
     return "\n".join(lines)

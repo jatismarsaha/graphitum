@@ -1,4 +1,4 @@
 # Entry script for PyInstaller (it needs a file, not `python -m`).
-from plotwise.app import main
+from plotwise.ui.main_window import main
 
 main()

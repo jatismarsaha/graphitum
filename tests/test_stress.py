@@ -9,8 +9,10 @@ import pytest
 from matplotlib.figure import Figure
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from plotwise import app as pw
-from plotwise import core
+from plotwise.ui import main_window as pw
+from plotwise.ui.graph_window import GraphView
+from plotwise import core, plotting
+from plotwise.analysis import fitting
 
 ROUNDS = int(os.environ.get("PLOTWISE_STRESS_ROUNDS", "30"))
 
@@ -48,7 +50,7 @@ def test_large_dataset(win, tmp_path):
     assert r is not None
     proj = str(tmp_path / "big.plotwise")
     assert win.save_as(proj)
-    books, _ = core.load_project(proj)
+    books = core.load_project(proj)["books"]
     assert books[1].nrows() == n
 
 
@@ -57,7 +59,7 @@ def test_garbage_inputs_never_crash(win):
     v.paste("a\tb\n1\tx\n\t\nnan\tinf\n-1e308\t1e308\n3\t")
     v.selectColumn(1)
     g = win.plot("scatter")
-    for name in core.FIT_NAMES:  # may fail with a message, must not raise
+    for name in fitting.FIT_NAMES:  # may fail with a message, must not raise
         win.do_fit(g, 0, name)
     win.do_fit(g, 0, "Polynomial", 9)
     g.spec["x"] = {"log": True, "min": -5.0, "max": None}
@@ -74,10 +76,10 @@ def test_garbage_inputs_never_crash(win):
 def test_empty_and_all_nan(win):
     wb = core.Workbook("E", 2)
     wb.columns[1].values = [None, None, "text"]
-    g = core.new_graph("G", [{"book": "E", "y": "B", "x": "A"}])
-    core.render_graph(Figure(), g, {"E": wb})
+    g = plotting.new_graph("G", [{"book": "E", "y": "B", "x": "A"}])
+    plotting.render_graph(Figure(), g, {"E": wb})
     with pytest.raises(Exception):
-        core.fit("Linear", wb.columns[0].numeric(), wb.columns[1].numeric())
+        fitting.fit("Linear", wb.columns[0].numeric(), wb.columns[1].numeric())
     assert core.column_stats(np.array([np.nan])) == {"N": 0}
     assert core.column_stats(np.array([5.0]))["N"] == 1
 
@@ -118,7 +120,7 @@ def test_repeated_workflow_stability(win, tmp_path):
             win.open_project(proj)
             assert not [m for kind, m in win.seen if kind == "critical"], win.seen
     assert win.save_as(proj)
-    books, graphs = core.load_project(proj)
+    books = core.load_project(proj)["books"]
     assert len(books) >= ROUNDS // 10
 
 
@@ -132,15 +134,78 @@ def test_corrupt_project_is_refused(win, tmp_path):
 
 
 def test_save_is_atomic(tmp_path, monkeypatch):
+    from plotwise.core import project
     wb = core.Workbook("B", 2)
     path = str(tmp_path / "p.plotwise")
-    core.save_project(path, [wb], [])
-    before = open(path).read()
     wb.columns[0].values = [math.inf, -math.inf, math.nan]
     core.save_project(path, [wb], [])  # inf must not make a project unsavable
-    assert core.load_project(path)[0][0].columns[0].numeric()[:2].tolist() == [math.inf, -math.inf]
-    before = open(path).read()
-    monkeypatch.setattr(core.json, "dump", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    assert core.load_project(path)["books"][0].columns[0].numeric()[:2].tolist() == [math.inf, -math.inf]
+    before = open(path, "rb").read()
+    monkeypatch.setattr(project.np, "savez_compressed", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
     with pytest.raises(OSError):
         core.save_project(path, [wb], [])
-    assert open(path).read() == before and not os.path.exists(path + ".tmp")
+    assert open(path, "rb").read() == before and not os.path.exists(path + ".tmp")
+
+
+def test_every_new_window_and_command(win, tmp_path, monkeypatch):
+    """Sheets, F(x), matrices, notes, layouts, inset, reader, undo/redo, exports, imports."""
+    from plotwise.ui import main_window as mw
+    v = win.views[0]
+    x = np.linspace(0, 10, 200)
+    v.paste("\n".join(f"{a}\t{np.sin(a) + 2}" for a in x))
+    v.wb.columns[1].formula = ""
+    c = v.wb.add_column("Y")
+    c.formula = "B * 2"
+    v.model_.recalc()
+    v.model_.refresh()
+    assert c.values[0] == pytest.approx(4.0)
+    v.paste("")  # nothing pasted, nothing broken
+    win.add_sheet()
+    assert len(v.wb.sheets) == 2
+    v._switch(0)
+    v.selectColumn(1)
+    g = win.plot("line+symbol")
+    assert g.spec["plots"][0]["sheet"] == "Sheet1"
+    win.activate(v.name)
+    v.selectColumn(1)
+    monkeypatch.setattr(mw.QInputDialog, "getItem", lambda *a, **k: (g.name, True))
+    win.add_inset()
+    assert g.spec["insets"]
+    g.tools["reader"].setChecked(True)
+    g.canvas.draw()
+    ax = g.fig.axes[0]
+    px, py = ax.transData.transform((x[50], np.sin(x[50]) + 2))
+    got = g.read_point(px, py, ax)
+    assert got and abs(got[0] - x[50]) < 1e-9
+    n_plots = len(g.spec["plots"])
+    win.do_fit(g, 0, "Sine", band=True, prediction=True, residuals=True)
+    assert g.spec["layout"] == "residuals" and len(g.spec["plots"]) == n_plots + 4
+    win.activate(g.name)
+    win.undo()
+    assert len(g.spec["plots"]) == n_plots
+    win.redo()
+    assert len(g.spec["plots"]) == n_plots + 4
+    monkeypatch.setattr(mw, "ask", lambda *a, **k: {"rows": 30, "cols": 40, "xmin": "0", "xmax": "2",
+                                                    "ymin": "0", "ymax": "1", "formula": "sin(3*x)*y"})
+    mv = win.new_matrix_dialog()
+    assert mv.m.z.shape == (30, 40)
+    for kind in plotting.MATRIX_KINDS:
+        win.activate(mv.name)
+        win.plot_matrix(kind)
+    win.new_note().setPlainText("sample 3, annealed 100 C")
+    lay = win.new_layout()
+    assert len(lay.page["cells"]) >= 4
+    for ext in ("png", "tif", "svg", "pdf", "eps"):
+        win.export_view(g, str(tmp_path / f"g.{ext}"), 600 if ext in ("png", "tif") else 300)
+        win.export_view(lay, str(tmp_path / f"page.{ext}"), 150)
+        assert (tmp_path / f"page.{ext}").stat().st_size > 1000
+    win.activate(v.name)
+    core.export_sheet(v.wb.sheet, str(tmp_path / "s.xlsx"))
+    assert win.import_file(str(tmp_path / "s.xlsx"), delimiter="auto").wb.nrows() == 200
+    proj = str(tmp_path / "all.plotwise")
+    assert win.save_as(proj)
+    win.dirty = False
+    win.open_project(proj)
+    kinds = sorted({w.kind for w in win.views})
+    assert kinds == ["Graph", "Layout", "Matrix", "Notes", "Workbook"], kinds
+    assert not [m for k, m in win.seen if k == "critical"], win.seen

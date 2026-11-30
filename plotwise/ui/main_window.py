@@ -1,0 +1,1223 @@
+"""Main window: menus, toolbar, Project Explorer, inspector, results log, console, and
+every command. Commands raise UserError for problems the user can fix."""
+import copy
+import json
+import math
+import os
+import sys
+import traceback
+
+import numpy as np
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QInputDialog, QMainWindow, QMdiArea,
+                               QMdiSubWindow, QMessageBox, QPlainTextEdit, QToolBar, QTreeWidget,
+                               QTreeWidgetItem)
+
+from .. import __version__, core, plotting
+from ..analysis import fitting, optics, peaks, signal, stats
+from . import theme
+from .composer import LayoutView
+from .console import Console
+from .dialogs import ask
+from .graph_window import GraphView
+from .inspector import Inspector
+from .nlfit_dialog import FitDialog
+from .windows import MatrixView, NoteView
+from .worksheet import BookView, num_or_none
+
+TEMPLATE_DIR = os.path.join(os.path.expanduser("~"), ".plotwise", "templates")
+FOLDERS = {"Workbook": "Workbooks", "Graph": "Graphs", "Matrix": "Matrices", "Layout": "Layouts", "Notes": "Notes"}
+FOLDER_ICONS = {"Workbook": "book", "Graph": "line", "Matrix": "contour", "Layout": "layout", "Notes": "note"}
+
+
+class UserError(Exception):
+    """A problem the user can fix; shown as a plain message."""
+
+
+class Sub(QMdiSubWindow):
+    def __init__(self, main, view):
+        super().__init__()
+        self.main = main
+        self.setWidget(view)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setWindowTitle(view.name)
+
+    def closeEvent(self, e):
+        if not self.main.remove_window(self.widget()):
+            e.ignore()
+            return
+        super().closeEvent(e)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.t = theme.apply(QApplication.instance())
+        self.icon_size, self.icon_size_small = QSize(20, 20), QSize(17, 17)
+        self.books, self.matrices = {}, {}
+        self.views = []
+        self.path = None
+        self.dirty = False
+        self.quiet = False
+        self.history = core.UndoStack()
+        self.setAcceptDrops(True)
+        self.setUnifiedTitleAndToolBarOnMac(True)
+        self.mdi = QMdiArea()
+        self.mdi.setViewMode(QMdiArea.TabbedView)
+        self.mdi.setTabsClosable(True)
+        self.mdi.setTabsMovable(True)
+        self.mdi.setDocumentMode(True)
+        self.mdi.subWindowActivated.connect(self._activated)
+        self.setCentralWidget(self.mdi)
+        self.explorer = QTreeWidget()
+        self.explorer.setHeaderHidden(True)
+        self.explorer.itemClicked.connect(lambda it: it.parent() and self.activate(it.text(0)))
+        self.folders = {}
+        for kind, title in FOLDERS.items():
+            it = QTreeWidgetItem([title])
+            it.setIcon(0, self.ic(FOLDER_ICONS[kind]))
+            self.explorer.addTopLevelItem(it)
+            it.setExpanded(True)
+            self.folders[kind] = it
+        self.props = Inspector(self)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.console = Console(self)
+        self.docks = {}
+        for title, w, area in [("Project", self.explorer, Qt.LeftDockWidgetArea),
+                               ("Properties", self.props, Qt.RightDockWidgetArea),
+                               ("Results Log", self.log, Qt.BottomDockWidgetArea),
+                               ("Console", self.console, Qt.BottomDockWidgetArea)]:
+            d = QDockWidget(title, self)
+            d.setObjectName(title)
+            d.setWidget(w)
+            self.addDockWidget(area, d)
+            self.docks[title] = d
+        self.tabifyDockWidget(self.docks["Results Log"], self.docks["Console"])
+        self.docks["Results Log"].raise_()
+        self.resizeDocks([self.docks["Project"], self.docks["Properties"]], [200, 310], Qt.Horizontal)
+        self.resizeDocks([self.docks["Results Log"]], [170], Qt.Vertical)
+        self._menus()
+        self.resize(1400, 880)
+        self.statusBar().showMessage("Ready")
+        self.new_book()
+        self.dirty = False
+        self.history.clear()
+        self._title()
+
+    def ic(self, name):
+        return theme.icon(name, self.t["text"])
+
+    # ---------------------------------------------------------- menus
+    def _menus(self):
+        mb = self.menuBar()
+        self.acts = {}
+
+        def add(menu, text, slot, key=None, icon=None):
+            a = QAction(text, self)
+            if icon:
+                a.setIcon(self.ic(icon))
+            a.triggered.connect(lambda checked=False, s=slot: self.guard(s))
+            if key:
+                a.setShortcut(key)
+            menu.addAction(a)
+            self.acts[text] = a
+            return a
+
+        m = mb.addMenu("&File")
+        add(m, "New Project", self.new_project)
+        add(m, "New Workbook", self.new_book, QKeySequence.New, "book")
+        add(m, "New Matrix", self.new_matrix_dialog)
+        add(m, "New Notes", self.new_note)
+        add(m, "New Layout Page", self.new_layout)
+        m.addSeparator()
+        add(m, "Open Project...", self.open_project, QKeySequence.Open, "open")
+        add(m, "Save Project", self.save, QKeySequence.Save, "save")
+        add(m, "Save Project As...", self.save_as, QKeySequence.SaveAs)
+        m.addSeparator()
+        add(m, "Import Data...", self.import_dialog, "Ctrl+I", "import")
+        add(m, "Import with Options...", lambda: self.import_dialog(options=True))
+        add(m, "Export Worksheet...", self.export_sheet_dialog)
+        add(m, "Export Graph...", self.export_dialog, "Ctrl+E", "export")
+        add(m, "Copy Graph as Image", lambda: self.need(GraphView).copy_image(), "Ctrl+Shift+C")
+        m.addSeparator()
+        add(m, "Quit", self.close, QKeySequence.Quit)
+
+        m = mb.addMenu("&Edit")
+        add(m, "Undo", self.undo, QKeySequence.Undo, "undo")
+        add(m, "Redo", self.redo, QKeySequence.Redo, "redo")
+
+        m = mb.addMenu("&Column")
+        for r in core.ROLES:
+            add(m, f"Set as {r}", lambda r=r: self.set_role(r))
+        m.addSeparator()
+        add(m, "Add New Column", self.add_column, "Ctrl+D")
+        add(m, "Delete Column", self.delete_columns)
+        add(m, "Set Column Values...", self.set_values_dialog, "Ctrl+Shift+F")
+        add(m, "Set F(x) Formula...", self.set_formula_dialog)
+        add(m, "Sort Worksheet by Column...", self.sort_dialog)
+        add(m, "Add Sheet", self.add_sheet)
+
+        m = mb.addMenu("&Plot")
+        icons = {"line": "line", "scatter": "scatter", "column": "column", "area": "area",
+                 "histogram": "histogram", "box": "box", "contour": "contour", "3D surface": "cube"}
+        for k in plotting.KINDS:
+            add(m, k[0].upper() + k[1:], lambda k=k: self.plot(k), icon=icons.get(k))
+            if k in ("area", "pie", "heatmap"):
+                m.addSeparator()
+        m.addSeparator()
+        add(m, "Double-Y Axis", lambda: self.plot("line+symbol", double_y=True))
+        add(m, "Stacked Panels", lambda: self.plot("line", layout="stack"))
+        add(m, "Waterfall (offset lines)", lambda: self.plot("line", waterfall=True))
+        add(m, "Polar", lambda: self.plot("line+symbol", type="polar"))
+        mm = m.addMenu("From Matrix")
+        for k in plotting.MATRIX_KINDS:
+            add(mm, f"Matrix {k}", lambda k=k: self.plot_matrix(k))
+
+        m = mb.addMenu("&Graph")
+        add(m, "Add Selected Columns to Graph...", self.add_to_graph)
+        add(m, "Add Inset from Selected Columns...", self.add_inset)
+        add(m, "Add Text...", self.add_text)
+        add(m, "Add Reference Line...", self.add_refline)
+        add(m, "Rescale", lambda: self.rescale(), "Ctrl+R", "home")
+        m.addSeparator()
+        add(m, "Save Graph as Template...", self.save_template)
+        add(m, "Apply Template...", self.apply_template)
+
+        m = mb.addMenu("&Analysis")
+        mm = m.addMenu("Mathematics")
+        add(mm, "Integrate", lambda: self.math_op("Integrate"))
+        add(mm, "Differentiate", lambda: self.math_op("Differentiate"))
+        add(mm, "Normalize...", lambda: self.math_op("Normalize"))
+        add(mm, "Interpolate...", lambda: self.math_op("Interpolate"))
+        add(mm, "XYZ to Matrix (gridding)...", self.xyz_to_matrix)
+        ms = m.addMenu("Signal Processing")
+        add(ms, "Smooth...", lambda: self.math_op("Smooth"), icon="smooth")
+        add(ms, "FFT Amplitude", lambda: self.math_op("FFT"))
+        add(ms, "Power Spectrum", lambda: self.math_op("Power"))
+        mf = m.addMenu("Fitting")
+        add(mf, "Fit Linear", lambda: self.quick_fit("Linear"))
+        add(mf, "Fit Polynomial...", lambda: self.fit_dialog("Polynomial"))
+        add(mf, "Nonlinear Curve Fit...", lambda: self.fit_dialog("Gauss"), "Ctrl+Y", "fit")
+        mp = m.addMenu("Peaks and Baseline")
+        add(mp, "Subtract Baseline...", self.baseline_dialog)
+        add(mp, "Find Peaks...", self.find_peaks_dialog, icon="peak")
+        add(mp, "Multiple Peak Fit...", self.multipeak_dialog)
+
+        m = mb.addMenu("&Statistics")
+        add(m, "Descriptive Statistics", self.stats_descriptive, icon="stats")
+        add(m, "Normality Test (Shapiro-Wilk)", self.stats_normality)
+        add(m, "Frequency Count / Histogram...", self.stats_frequency)
+        add(m, "Correlation Matrix...", self.stats_corr_matrix)
+        m.addSeparator()
+        add(m, "One-Sample t-Test...", self.stats_t1)
+        add(m, "Two-Sample t-Test...", self.stats_t2)
+        add(m, "Paired t-Test", self.stats_paired)
+        add(m, "One-Way ANOVA (with Tukey)", self.stats_anova)
+        add(m, "Two-Way ANOVA...", self.stats_anova2)
+        add(m, "Correlation (Pearson, Spearman)", self.stats_corr)
+
+        m = mb.addMenu("&Tools")
+        add(m, "Tauc Plot (UV-Vis band gap)...", self.tauc_dialog)
+        add(m, "Band Gap from Visible Range", self.tauc_gap)
+        m.addSeparator()
+        add(m, "Python Console", lambda: (self.docks["Console"].show(), self.docks["Console"].raise_(),
+                                          self.console.inp.setFocus()), "Ctrl+`", "console")
+
+        m = mb.addMenu("&Window")
+        add(m, "Tabbed Windows", lambda: self.mdi.setViewMode(QMdiArea.TabbedView))
+        add(m, "Floating Windows", lambda: self.mdi.setViewMode(QMdiArea.SubWindowView))
+        add(m, "Tile", self.mdi.tileSubWindows)
+        add(m, "Cascade", self.mdi.cascadeSubWindows)
+        m.addSeparator()
+        for d in self.docks.values():
+            m.addAction(d.toggleViewAction())
+        m = mb.addMenu("&Help")
+        add(m, "About Plotwise", self.about)
+
+        tb = QToolBar("Main")
+        tb.setObjectName("Main")
+        tb.setIconSize(self.icon_size)
+        tb.setMovable(False)
+        self.addToolBar(tb)
+        for name in ["New Workbook", "Open Project...", "Save Project", "Import Data...", None, "Undo", "Redo",
+                     None, "Line", "Scatter", "Column", "Area", "Histogram", "Box", "Contour", "3D surface", None,
+                     "Nonlinear Curve Fit...", "Smooth...", "Find Peaks...", "Descriptive Statistics", None,
+                     "Export Graph...", "Python Console"]:
+            if name is None:
+                tb.addSeparator()
+            else:
+                tb.addAction(self.acts[name])
+
+    def guard(self, slot):
+        """Run a command; a UserError becomes a message, anything else is shown, never fatal."""
+        try:
+            return slot()
+        except UserError as ex:
+            QMessageBox.information(self, "Plotwise", str(ex))
+        except Exception as ex:
+            traceback.print_exc()
+            QMessageBox.critical(self, "Plotwise", f"{type(ex).__name__}: {ex}")
+
+    # ---------------------------------------------------------- window bookkeeping
+    def _title(self):
+        name = os.path.basename(self.path) if self.path else "Untitled"
+        self.setWindowTitle(f"{name}{' •' if self.dirty else ''} — Plotwise")
+
+    def touch(self):
+        self.dirty = True
+        self._title()
+
+    def unique(self, prefix):
+        used = {v.name for v in self.views} | set(self.books) | set(self.matrices)
+        k = 1
+        while f"{prefix}{k}" in used:
+            k += 1
+        return f"{prefix}{k}"
+
+    def active(self, cls):
+        sub = self.mdi.activeSubWindow()
+        if sub and isinstance(sub.widget(), cls):
+            return sub.widget()
+        # graphs: menus act on the latest graph even when a workbook has focus;
+        # anything: with no active window (focus in a dock, or hidden), use the latest one
+        if cls is GraphView or sub is None:
+            for v in reversed(self.views):
+                if isinstance(v, cls):
+                    return v
+        return None
+
+    def need(self, cls):
+        v = self.active(cls)
+        if v is None:
+            raise UserError(f"Open or activate a {cls.kind.lower()} first.")
+        return v
+
+    def _activated(self, sub):
+        view = sub.widget() if sub else None
+        self.props.show_for(view)
+        if isinstance(view, BookView):
+            self.statusBar().showMessage(f"{view.name}: {len(view.wb.columns)} columns, {view.wb.nrows()} rows")
+
+    def focus_properties(self):
+        self.docks["Properties"].show()
+        self.docks["Properties"].raise_()
+
+    def add_window(self, view):
+        self.views.append(view)
+        sub = Sub(self, view)
+        self.mdi.addSubWindow(sub)
+        sub.resize(720, 520)
+        sub.show()
+        it = QTreeWidgetItem([view.name])
+        it.setIcon(0, self.ic(FOLDER_ICONS[view.kind]))
+        self.folders[view.kind].addChild(it)
+        if isinstance(view, BookView):
+            view.model_.edited.connect(lambda wb=view.wb: self.book_changed(wb))
+        self.mdi.setActiveSubWindow(sub)
+        self.touch()
+        return view
+
+    def remove_window(self, view):
+        if not self.quiet:
+            q = QMessageBox.question(self, "Plotwise", f"Delete {view.name} from the project?")
+            if q != QMessageBox.Yes:
+                return False
+        self.views.remove(view)
+        if isinstance(view, BookView):
+            self.books.pop(view.name, None)
+        elif isinstance(view, MatrixView):
+            self.matrices.pop(view.name, None)
+        if not self.quiet and view.kind in ("Workbook", "Matrix"):  # closing the whole project: no redraw
+            self.refresh_graphs(view.name)
+        folder = self.folders[view.kind]
+        for i in range(folder.childCount()):
+            if folder.child(i).text(0) == view.name:
+                folder.takeChild(i)
+                break
+        if self.props.view is view:
+            self.props.show_for(None)
+        self.touch()
+        return True
+
+    def activate(self, name):
+        for sub in self.mdi.subWindowList():
+            if sub.widget().name == name:
+                self.mdi.setActiveSubWindow(sub)
+
+    def book_changed(self, wb):
+        self.touch()
+        self.refresh_graphs(wb.name)
+
+    def matrix_changed(self, m):
+        self.touch()
+        self.refresh_graphs(m.name)
+
+    def refresh_graphs(self, source=None):
+        for v in self.views:
+            if isinstance(v, GraphView) and (source is None or any(
+                    source in (p.get("book"), p.get("matrix")) for p in v.spec["plots"])):
+                v.render()
+            elif isinstance(v, LayoutView):
+                v.render()
+
+    def refresh_all(self):
+        for v in self.views:
+            if isinstance(v, BookView):
+                v.model_.refresh()
+            elif isinstance(v, MatrixView):
+                v.refresh()
+        self.refresh_graphs()
+
+    def say(self, text):
+        self.log.appendPlainText(text + "\n")
+        self.docks["Results Log"].raise_()
+
+    # ---------------------------------------------------------- undo / redo
+    def _state(self, view):
+        if isinstance(view, BookView):
+            return core.book_state(view.wb)
+        if isinstance(view, MatrixView):
+            return view.m.z.copy()
+        if isinstance(view, GraphView):
+            return copy.deepcopy(view.spec)
+        if isinstance(view, LayoutView):
+            return copy.deepcopy(view.page)
+        return None
+
+    def snapshot(self, view):
+        """Remember a window's state before a change (called by every editing path)."""
+        state = self._state(view) if view is not None else None
+        if state is not None:
+            self.history.push((view.kind, view.name, state))
+
+    def _book_snapshot(self, wb):
+        self.snapshot(next((v for v in self.views if isinstance(v, BookView) and v.wb is wb), None))
+
+    def _step(self, back):
+        def current(kind, name):
+            v = next((x for x in self.views if x.name == name and x.kind == kind), None)
+            return self._state(v) if v else None
+        r = self.history.step(back, current)
+        if r is None:
+            return
+        kind, name, state = r
+        view = next(v for v in self.views if v.name == name and v.kind == kind)
+        if isinstance(view, BookView):
+            core.restore_book(view.wb, state)
+            view.model_.refresh()
+        elif isinstance(view, MatrixView):
+            view.m.z = state
+            view.refresh()
+            self.refresh_graphs(view.name)
+        elif isinstance(view, GraphView):
+            view.spec.clear()
+            view.spec.update(state)
+            view.render()
+        else:
+            view.page.clear()
+            view.page.update(state)
+            view.render()
+        self.props.refresh()
+        self.touch()
+
+    def undo(self):
+        self._step(True)
+
+    def redo(self):
+        self._step(False)
+
+    # ---------------------------------------------------------- project
+    def new_book(self, wb=None):
+        wb = wb or core.Workbook(self.unique("Book"))
+        if wb.name in self.books:
+            wb.name = self.unique(wb.name + "_")
+        self.books[wb.name] = wb
+        return self.add_window(BookView(wb, self._book_snapshot))
+
+    def new_graph(self, spec):
+        return self.add_window(GraphView(self, spec))
+
+    def new_matrix(self, m):
+        self.matrices[m.name] = m
+        return self.add_window(MatrixView(self, m))
+
+    def new_note(self, note=None):
+        return self.add_window(NoteView(self, note or core.Note(self.unique("Notes"))))
+
+    def new_layout(self, page=None):
+        if page is None:
+            graphs_ = [v.name for v in self.views if isinstance(v, GraphView)]
+            page = plotting.new_page(self.unique("Layout"), graphs_)
+        return self.add_window(LayoutView(self, page))
+
+    def ok_to_discard(self):
+        if not self.dirty:
+            return True
+        q = QMessageBox.question(self, "Plotwise", "Save changes to the current project?",
+                                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+        return q == QMessageBox.Discard or (q == QMessageBox.Save and self.save())
+
+    def clear(self):
+        self.quiet = True
+        self.mdi.closeAllSubWindows()
+        self.quiet = False
+        self.books.clear()
+        self.matrices.clear()
+        self.history.clear()
+
+    def new_project(self):
+        if self.ok_to_discard():
+            self.clear()
+            self.path = None
+            self.new_book()
+            self.dirty = False
+            self._title()
+
+    def open_project(self, path=None):
+        if not self.ok_to_discard():
+            return
+        path = path or QFileDialog.getOpenFileName(self, "Open Project", "", "Plotwise project (*.plotwise)")[0]
+        if not path:
+            return
+        try:
+            proj = core.load_project(path)
+        except Exception as ex:
+            QMessageBox.critical(self, "Open failed", f"{os.path.basename(path)}: {ex}")
+            return
+        self.clear()
+        for wb in proj["books"]:
+            self.new_book(wb)
+        for m in proj["matrices"]:
+            self.new_matrix(m)
+        for g in proj["graphs"]:
+            self.new_graph(g)
+        for n in proj["notes"]:
+            self.new_note(n)
+        for page in proj["layouts"]:
+            self.new_layout(page)
+        self.path = path
+        self.dirty = False
+        self._title()
+
+    def save(self):
+        return self.save_as(self.path) if self.path else self.save_as()
+
+    def save_as(self, path=None):
+        path = path or QFileDialog.getSaveFileName(self, "Save Project", "", "Plotwise project (*.plotwise)")[0]
+        if not path:
+            return False
+        if not path.endswith(".plotwise"):
+            path += ".plotwise"
+        of = lambda cls: [v for v in self.views if isinstance(v, cls)]
+        try:
+            core.save_project(path, [v.wb for v in of(BookView)], [v.spec for v in of(GraphView)],
+                              [v.m for v in of(MatrixView)], [v.note for v in of(NoteView)],
+                              [v.page for v in of(LayoutView)])
+        except Exception as ex:
+            QMessageBox.critical(self, "Save failed", str(ex))
+            return False
+        self.path = path
+        self.dirty = False
+        self._title()
+        self.statusBar().showMessage(f"Saved {path}", 4000)
+        return True
+
+    def closeEvent(self, e):
+        if self.ok_to_discard():
+            e.accept()
+        else:
+            e.ignore()
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        for u in e.mimeData().urls():
+            p = u.toLocalFile()
+            if p.endswith(".plotwise"):
+                self.open_project(p)
+            elif p:
+                self.import_file(p)
+
+    def import_dialog(self, options=False):
+        paths = QFileDialog.getOpenFileNames(self, "Import Data", "", core.IMPORT_FILTER)[0]
+        opts = {}
+        if paths and options:
+            r = ask(self, "Import Options", [
+                ("delimiter", "Delimiter", ["auto", "comma", "tab", "semicolon", "space / whitespace", "pipe"]),
+                ("skip", "Skip lines at the top", 0),
+                ("header_rows", "Header rows (names, units, comments)", ["auto", "0", "1", "2", "3"])])
+            if r is None:
+                return
+            opts = r
+        for p in paths:
+            self.import_file(p, **opts)
+
+    def import_file(self, path, **opts):
+        try:
+            stem = os.path.splitext(os.path.basename(path))[0][:24] or "Data"
+            wb = core.import_file(path, self.unique(stem + "_"), **opts)
+        except Exception as ex:
+            QMessageBox.critical(self, "Import failed", f"{path}\n{ex}")
+            return None
+        self.say(f"Imported {path}: {len(wb.columns)} columns, {wb.nrows()} rows.")
+        return self.new_book(wb)
+
+    def export_sheet_dialog(self):
+        v = self.need(BookView)
+        path, _ = QFileDialog.getSaveFileName(self, "Export Worksheet", v.name, core.EXPORT_FILTER)
+        if path:
+            core.export_sheet(v.wb.sheet, path)
+            self.say(f"Exported {v.name} / {v.wb.sheet.name} to {path}")
+
+    def export_dialog(self, view=None):
+        if view is None:
+            sub = self.mdi.activeSubWindow()
+            cur = sub.widget() if sub else None
+            view = cur if isinstance(cur, LayoutView) else self.need(GraphView)
+        path, flt = QFileDialog.getSaveFileName(self, "Export", view.name, plotting.EXPORT_FILTER)
+        if path:
+            self.export_view(view, path, 600 if "600" in flt else 300)
+
+    def export_view(self, view, path, dpi=300):
+        if isinstance(view, LayoutView):
+            view.savefig(path, dpi)
+        else:
+            view.fig.savefig(path, dpi=dpi, bbox_inches="tight")
+        self.say(f"Exported {view.name} to {path}" + ("" if path.lower().endswith((".svg", ".pdf", ".eps"))
+                                                      else f" at {dpi} dpi"))
+
+    # ---------------------------------------------------------- columns and sheets
+    def chosen(self):
+        v = self.need(BookView)
+        cols = v.selected_columns()
+        if not cols:
+            raise UserError("Select one or more columns first (click a column header).")
+        return v, [v.wb.columns[j] for j in cols]
+
+    def set_role(self, role):
+        v, cols = self.chosen()
+        self.snapshot(v)
+        for c in cols:
+            c.role = role
+        v.model_.refresh()
+        self.props.refresh()
+
+    def add_column(self):
+        v = self.need(BookView)
+        self.snapshot(v)
+        v.wb.add_column("Y")
+        v.model_.refresh()
+        self.props.refresh()
+
+    def add_sheet(self):
+        v = self.need(BookView)
+        self.snapshot(v)
+        v.wb.add_sheet()
+        v.model_.refresh()
+        self.props.refresh()
+
+    def delete_columns(self):
+        v, cols = self.chosen()
+        self.snapshot(v)
+        for c in cols:
+            v.wb.columns.remove(c)
+        v.model_.refresh()
+        self.props.refresh()
+
+    def set_values_dialog(self):
+        v, cols = self.chosen()
+        expr, ok = QInputDialog.getText(self, "Set Column Values",
+                                        f"{cols[0].name} =   e.g.  A*2   col(B)^2   np.sin(col(\"A\"))   sin(i/10)")
+        if ok and expr.strip():
+            self.snapshot(v)
+            try:
+                for c in cols:
+                    core.set_column_values(v.wb, c, expr, max(v.wb.nrows(), 1))
+            except Exception as ex:
+                self.history.undo.pop()
+                raise UserError(f"Formula error: {ex}") from ex
+            v.model_.recalc()
+            v.model_.refresh()
+
+    def set_formula_dialog(self):
+        v, cols = self.chosen()
+        expr, ok = QInputDialog.getText(self, "F(x) Formula", "Live formula (recomputed when data changes); "
+                                        "blank to remove", text=cols[0].formula)
+        if ok:
+            self.snapshot(v)
+            for c in cols:
+                c.formula = expr.strip()
+            failed = core.recalc(v.wb.sheet)
+            v.model_.refresh()
+            if failed:
+                raise UserError(f"Formula error in column {failed[0]}: {v.wb.col(failed[0]).formula_error}")
+
+    def sort_dialog(self):
+        v, cols = self.chosen()
+        r = ask(self, "Sort Worksheet", [("order", "Order", ["Ascending", "Descending"])])
+        if r:
+            self.snapshot(v)
+            n = v.wb.nrows()
+            key = np.full(n, np.nan)
+            key[:len(cols[0])] = cols[0].data
+            o = np.argsort(np.where(np.isnan(key), np.inf, key if r["order"] == "Ascending" else -key), kind="stable")
+            for c in v.wb.columns:
+                vals = c.values + [None] * (n - len(c))
+                c.values = [vals[i] for i in o]
+            v.model_.refresh()
+
+    # ---------------------------------------------------------- plotting
+    def plot_specs(self, v, cols, kind, double_y=False):
+        ys = [c for c in cols if c.role == "Y"] or [c for c in v.wb.columns if c.role == "Y"]
+        sel_x = next((c for c in cols if c.role == "X"), None)
+        z = next((c for c in cols if c.role == "Z"), None) or next((c for c in v.wb.columns if c.role == "Z"), None)
+        if kind in plotting.NEEDS_Z and z is None:
+            raise UserError(f"A {kind} plot needs a Z column: select a column and use Column → Set as Z.")
+        plots = []
+        for k, y in enumerate(ys):
+            x = sel_x or v.wb.x_for(y)
+            e, xe = v.wb.err_for(y), v.wb.err_for(y, "xErr")
+            plots.append({"book": v.wb.name, "sheet": v.wb.sheet.name, "y": y.name, "x": x.name if x else None,
+                          "yerr": e.name if e else None, "xerr": xe.name if xe else None,
+                          "z": z.name if z else None, "kind": kind,
+                          "axis": "right" if double_y and k > 0 else "left"})
+        return plots
+
+    def plot(self, kind, double_y=False, waterfall=False, **graph_opts):
+        v = self.need(BookView)
+        plots = self.plot_specs(v, [v.wb.columns[j] for j in v.selected_columns()], kind, double_y)
+        if not plots:
+            raise UserError("There is no Y column to plot.")
+        if waterfall:
+            ys = [plotting.plot_data(p, self.books)[1] for p in plots]
+            graph_opts["offset"] = float(np.nanmax([np.nanmax(y) - np.nanmin(y) for y in ys])) * 0.6 or 1.0
+        return self.new_graph(plotting.new_graph(self.unique("Graph"), plots, **graph_opts))
+
+    def plot_matrix(self, kind):
+        mv = self.need(MatrixView)
+        return self.new_graph(plotting.new_graph(self.unique("Graph"), [{"matrix": mv.name, "kind": kind}]))
+
+    def _pick_graph(self, title):
+        names = [x.name for x in self.views if isinstance(x, GraphView)]
+        if not names:
+            raise UserError("There is no graph yet.")
+        name, ok = QInputDialog.getItem(self, title, "Graph", names, len(names) - 1, False)
+        return next(x for x in self.views if isinstance(x, GraphView) and x.name == name) if ok else None
+
+    def add_to_graph(self):
+        v, cols = self.chosen()
+        g = self._pick_graph("Add to Graph")
+        if g:
+            self.snapshot(g)
+            g.spec["plots"] += self.plot_specs(v, cols, "line+symbol")
+            g.render()
+            self.props.refresh()
+            self.touch()
+
+    def add_inset(self):
+        v, cols = self.chosen()
+        g = self._pick_graph("Add Inset to Graph")
+        if g:
+            self.snapshot(g)
+            g.spec.setdefault("insets", []).append({"plots": self.plot_specs(v, cols, "line"),
+                                                    "bounds": [0.58, 0.55, 0.38, 0.38]})
+            g.render()
+            self.touch()
+
+    def add_text(self):
+        g = self.need(GraphView)
+        r = ask(self, "Add Text", [("text", "Text (LaTeX in $...$ works)", ""), ("x", "X position (0-1)", 0.05),
+                                   ("y", "Y position (0-1)", 0.92)])
+        if r and r["text"]:
+            self.snapshot(g)
+            g.spec.setdefault("texts", []).append({"text": r["text"], "x": num_or_none(r["x"]) or 0.05,
+                                                   "y": num_or_none(r["y"]) or 0.92})
+            g.render()
+            self.touch()
+
+    def add_refline(self):
+        g = self.need(GraphView)
+        r = ask(self, "Add Reference Line", [("axis", "Line at", ["y", "x"]), ("value", "Value", "0")])
+        if r and num_or_none(r["value"]) is not None:
+            self.snapshot(g)
+            g.spec.setdefault("reflines", []).append({"axis": r["axis"], "value": num_or_none(r["value"])})
+            g.render()
+            self.touch()
+
+    def rescale(self, g=None):
+        g = g or self.need(GraphView)
+        self.snapshot(g)
+        for key in ("x", "y", "y2"):
+            g.spec.get(key, {}).update(min=None, max=None)
+        g.render()
+        self.props.refresh()
+
+    def save_template(self):
+        g = self.need(GraphView)
+        name, ok = QInputDialog.getText(self, "Save Template", "Template name")
+        if ok and name.strip():
+            os.makedirs(TEMPLATE_DIR, exist_ok=True)
+            safe = "".join(ch for ch in name if ch.isalnum() or ch in " -_").strip() or "template"
+            with open(os.path.join(TEMPLATE_DIR, safe + ".json"), "w", encoding="utf-8") as fh:
+                json.dump(plotting.style_of(g.spec), fh, indent=1)
+            self.statusBar().showMessage(f"Template '{safe}' saved", 4000)
+
+    def apply_template(self):
+        g = self.need(GraphView)
+        names = sorted(f[:-5] for f in os.listdir(TEMPLATE_DIR) if f.endswith(".json")) \
+            if os.path.isdir(TEMPLATE_DIR) else []
+        if not names:
+            raise UserError("No templates yet: style a graph, then Graph → Save Graph as Template.")
+        name, ok = QInputDialog.getItem(self, "Apply Template", "Template", names, 0, False)
+        if ok:
+            with open(os.path.join(TEMPLATE_DIR, name + ".json"), encoding="utf-8") as fh:
+                t = json.load(fh)
+            self.snapshot(g)
+            plotting.apply_style(g.spec, t)
+            g.render()
+            self.props.refresh()
+            self.touch()
+
+    # ---------------------------------------------------------- matrices
+    def new_matrix_dialog(self):
+        r = ask(self, "New Matrix", [("rows", "Rows (y)", 20), ("cols", "Columns (x)", 20),
+                                     ("xmin", "X from", "0"), ("xmax", "X to", "1"),
+                                     ("ymin", "Y from", "0"), ("ymax", "Y to", "1"),
+                                     ("formula", "Fill with z(x, y) = (optional)", "")])
+        if not r:
+            return
+        m = core.Matrix(self.unique("MBook"), np.zeros((max(1, r["rows"]), max(1, r["cols"]))),
+                        num_or_none(r["xmin"]) or 0, num_or_none(r["xmax"]) or 1,
+                        num_or_none(r["ymin"]) or 0, num_or_none(r["ymax"]) or 1)
+        if r["formula"].strip():
+            xs, ys = m.axes()
+            X, Y = np.meshgrid(xs, ys)
+            try:
+                with np.errstate(all="ignore"):
+                    z = eval(r["formula"].replace("^", "**"), {"__builtins__": {}}, dict(core.SAFE, x=X, y=Y))
+                m.z = np.broadcast_to(np.asarray(z, float), X.shape).copy()
+            except Exception as ex:
+                raise UserError(f"Formula error: {ex}") from ex
+        return self.new_matrix(m)
+
+    def xyz_to_matrix(self):
+        v = self.need(BookView)
+        x = next((c for c in v.wb.columns if c.role == "X"), None)
+        y = next((c for c in v.wb.columns if c.role == "Y"), None)
+        z = next((c for c in v.wb.columns if c.role == "Z"), None)
+        if not (x and y and z):
+            raise UserError("Set one column each as X, Y and Z first.")
+        r = ask(self, "XYZ to Matrix", [("n", "Grid points per side", 100)])
+        if not r:
+            return
+        n = len(z)
+        gx, gy, Z = plotting.grid_xyz(x.data[:n], y.data[:n], z.data, max(4, r["n"]))
+        return self.new_matrix(core.Matrix(self.unique("MBook"), Z, gx[0], gx[-1], gy[0], gy[-1],
+                                           z.long_name, z.units))
+
+    # ---------------------------------------------------------- analysis helpers
+    def targets(self):
+        """Datasets to analyse: the active graph's data plots, or the selected Y columns."""
+        sub = self.mdi.activeSubWindow()
+        view = sub.widget() if sub else None
+        if isinstance(view, GraphView) or (view is None and self.active(BookView) is None):
+            g = self.need(GraphView)
+            out = []
+            for p in g.data_plots():
+                if p["book"] in self.books:
+                    try:
+                        out.append((self.books[p["book"]], plotting.column(self.books, p, "x") if p.get("x") else None,
+                                    plotting.column(self.books, p, "y")))
+                    except KeyError:
+                        continue
+            if not out:
+                raise UserError("This graph has no data plots.")
+            return out, g
+        v = self.need(BookView)
+        sel = [v.wb.columns[j] for j in v.selected_columns()]
+        ys = [c for c in sel if c.role == "Y"] or [c for c in v.wb.columns if c.role == "Y"]
+        if not ys:
+            raise UserError("Select a Y column first.")
+        return [(v.wb, v.wb.x_for(y), y) for y in ys], None
+
+    @staticmethod
+    def xy(wb, xc, yc):
+        y = yc.numeric()
+        x = xc.numeric()[:len(y)] if xc else np.arange(1, len(y) + 1, dtype=float)
+        n = min(len(x), len(y))
+        return x[:n], y[:n]
+
+    def add_result(self, wb, xs, ys, long_name, units="", x_name=None, x_units="", near=None):
+        """Append an X/Y column pair with a result to the sheet that holds `near` (or the active one)."""
+        bv = next((v for v in self.views if isinstance(v, BookView) and v.wb is wb), None)
+        self.snapshot(bv)
+        sheet = next((s for s in wb.sheets if near in s.columns), wb.sheet) if near is not None else wb.sheet
+        cx, cy = sheet.add_column("X"), sheet.add_column("Y")
+        cx.values = np.asarray(xs, float)
+        cy.values = np.asarray(ys, float)
+        cx.long_name, cx.units = x_name or f"X of {long_name}", x_units
+        cy.long_name, cy.units = long_name, units
+        if bv:
+            bv.model_.refresh()
+        return cy
+
+    def add_curve(self, g, xs, ys, label, kind="fit", color="#e41a1c", linestyle="solid", **extra):
+        xs, ys = np.asarray(xs, float), np.asarray(ys, float)
+        ok = np.isfinite(xs) & np.isfinite(ys)
+        g.spec["plots"].append({"xdata": xs[ok].tolist(), "ydata": ys[ok].tolist(), "kind": kind,
+                                "color": color, "label": label, "linestyle": linestyle, **extra})
+
+    def results_book(self, prefix, columns):
+        """New workbook from [(long name, role, values)]."""
+        rb = core.Workbook(self.unique(prefix), 0)
+        for name, role, vals in columns:
+            c = rb.add_column(role)
+            c.long_name = name
+            c.values = list(vals)
+        return self.new_book(rb)
+
+    # ---------------------------------------------------------- mathematics
+    def math_op(self, op):
+        targets, g = self.targets()
+        opts = {}
+        if op == "Smooth":
+            opts = ask(self, "Smooth", [("method", "Method", ["Savitzky-Golay", "Adjacent Average", "FFT Filter"]),
+                                        ("window", "Points in window", 11), ("order", "Polynomial order (S-G)", 2)])
+        elif op == "Normalize":
+            opts = ask(self, "Normalize", [("method", "Method", ["Max = 1", "Range 0-1", "Z-score"])])
+        elif op == "Interpolate":
+            opts = ask(self, "Interpolate", [("kind", "Method", ["Linear", "Cubic Spline", "Akima"]),
+                                             ("n", "Number of points", 500)])
+        if opts is None:
+            return
+        if g:
+            self.snapshot(g)
+        for wb, xc, yc in targets:
+            x, y = self.xy(wb, xc, yc)
+            name = yc.long_name or yc.name
+            put = lambda xs, ys, ln, **kw: self.add_result(wb, xs, ys, ln, near=yc, **kw)
+            if op == "Integrate":
+                xs, ys, total = signal.integrate(x, y)
+                self.say(f"Integral of {wb.name} {name}: area = {total:.6g}")
+                put(xs, ys, f"Integral of {name}")
+            elif op == "Differentiate":
+                put(*signal.differentiate(x, y), f"Derivative of {name}")
+            elif op == "Smooth":
+                xs, ys = signal.clean(x, y)
+                sm = signal.smooth(ys, opts["method"], opts["window"], opts["order"])
+                put(xs, sm, f"Smoothed {name}", units=yc.units)
+                if g:
+                    self.add_curve(g, xs, sm, f"Smoothed {name}", "line")
+            elif op == "Normalize":
+                put(x, signal.normalize(y, opts["method"]), f"Normalized {name}")
+            elif op == "Interpolate":
+                xs, _ = signal.clean(x, y)
+                xn = np.linspace(xs.min(), xs.max(), max(2, opts["n"]))
+                put(xn, signal.interpolate(x, y, xn, opts["kind"]), f"Interpolated {name}", units=yc.units)
+            elif op == "FFT":
+                put(*signal.fft(x, y), f"FFT amplitude of {name}", x_name="Frequency")
+            elif op == "Power":
+                put(*signal.power_spectrum(x, y), f"Power spectral density of {name}", x_name="Frequency")
+        if g:
+            g.render()
+
+    # ---------------------------------------------------------- fitting
+    def quick_fit(self, name):
+        g = self.need(GraphView)
+        if not g.data_plots():
+            raise UserError("This graph has no data to fit.")
+        for i in range(len(g.data_plots())):
+            self.do_fit(g, i, name)
+
+    def fit_dialog(self, default):
+        g = self.need(GraphView)
+        if not g.data_plots():
+            raise UserError("This graph has no data to fit.")
+        d = FitDialog(self, g, default)
+        if d.exec():
+            p0, fixed, bounds = d.settings()
+            self.do_fit(g, d.plot.currentIndex(), d.func.currentText(), d.order.value(),
+                        p0=p0 or None, fixed=fixed, bounds=bounds, expr=d.expr.text(),
+                        params=d.pnames.text().split(","),
+                        xrange=g.xview() if d.in_view.isChecked() else None, band=d.band.isChecked(),
+                        prediction=d.pred.isChecked(), residuals=d.resid.isChecked())
+
+    def do_fit(self, g, index, name, order=2, band=False, prediction=False, residuals=False, **opts):
+        p = g.data_plots()[index]
+        x, y, e, yc = plotting.plot_data(p, self.books)
+        try:
+            r = fitting.fit(name, x, y, e, order, **opts)
+        except Exception as ex:
+            QMessageBox.critical(self, "Fit failed", str(ex))
+            return None
+        self.snapshot(g)
+        xs = np.linspace(r["xmin"], r["xmax"], 400)
+        ys = r["func"](xs)
+        label = f"{name} fit of {yc.long_name or yc.name}"
+        for on, fn, text, color in [(prediction, r["prediction"], "95% prediction band", "#1f4fd8"),
+                                    (band, r["band"], "95% confidence band", "#e41a1c")]:
+            if on:
+                h = fn(xs)
+                ok = np.isfinite(ys) & np.isfinite(h)
+                g.spec["plots"].append({"xdata": xs[ok].tolist(), "ydata": ys[ok].tolist(), "kind": "band",
+                                        "ylo": (ys - h)[ok].tolist(), "yhi": (ys + h)[ok].tolist(),
+                                        "color": color, "label": text})
+        self.add_curve(g, xs, ys, label)
+        if residuals:
+            self.add_curve(g, r["x"], r["residuals"], f"Residuals of {name}", "scatter", "#555555",
+                           residual=True, size=4, marker="circle")
+            g.spec["layout"] = "residuals"
+        g.render()
+        self.say(fitting.fit_report(r, f"[{p['book']} {p['y']}]"))
+        self.results_book("Fit", [
+            ("Parameter", "Label", r["params"] + ["N", "R^2", "Adj. R^2", "Reduced Chi^2", "AIC", "BIC"]),
+            ("Value", "Y", r["values"] + [float(r["N"]), r["R2"], r["AdjR2"], r["RedChi2"], r["AIC"], r["BIC"]]),
+            ("Standard Error", "yErr", list(r["errors"]))])
+        self.activate(g.name)
+        return r
+
+    # ---------------------------------------------------------- peaks
+    def baseline_dialog(self):
+        targets, g = self.targets()
+        r = ask(self, "Subtract Baseline", [
+            ("method", "Method", ["Asymmetric least squares", "Polynomial", "Anchor points"]),
+            ("lam", "Smoothness λ (ALS)", "1e5"), ("p", "Asymmetry p (ALS)", "0.01"),
+            ("order", "Polynomial order", 2), ("anchors", "Anchor x values, comma separated", ""),
+            ("interp", "Between anchors", ["Linear", "Cubic Spline"])])
+        if not r:
+            return
+        if g:
+            self.snapshot(g)
+        for wb, xc, yc in targets:
+            x, y = self.xy(wb, xc, yc)
+            xs, ys = signal.clean(x, y)
+            if r["method"].startswith("Asym"):
+                base = signal.baseline_als(ys, num_or_none(r["lam"]) or 1e5, num_or_none(r["p"]) or 0.01)
+            elif r["method"] == "Polynomial":
+                base = signal.baseline_poly(xs, ys, r["order"])
+            else:
+                anchors = [num_or_none(a) for a in r["anchors"].split(",") if num_or_none(a) is not None]
+                base = signal.baseline_anchors(xs, ys, anchors, r["interp"])
+            name = yc.long_name or yc.name
+            self.add_result(wb, xs, base, f"Baseline of {name}", yc.units, near=yc)
+            self.add_result(wb, xs, ys - base, f"{name} - baseline", yc.units, near=yc)
+            if g:
+                self.add_curve(g, xs, base, f"Baseline of {name}", "line", "#777777", "dash")
+        if g:
+            g.render()
+
+    def find_peaks_dialog(self):
+        targets, g = self.targets()
+        r = ask(self, "Find Peaks", [("prom", "Minimum prominence (blank = 5% of range)", ""),
+                                     ("dist", "Minimum distance (points)", 1)])
+        if not r:
+            return
+        if g:
+            self.snapshot(g)
+        for wb, xc, yc in targets:
+            x, y = self.xy(wb, xc, yc)
+            found = peaks.find_peaks(x, y, num_or_none(r["prom"]), r["dist"])
+            name = yc.long_name or yc.name
+            self.say(f"Peaks in {wb.name} {name}: {len(found)} found\n" + "\n".join(
+                f"  {k + 1}: center = {p['center']:.6g}, height = {p['height']:.6g}, FWHM = {p['fwhm']:.4g}"
+                for k, p in enumerate(found)))
+            if found:
+                self.results_book("Peaks", [(h, "X" if h == "Center" else "Y", [p[h.lower()] for p in found])
+                                            for h in ("Center", "Height", "FWHM", "Area", "Prominence")])
+                if g:
+                    self.add_curve(g, [p["center"] for p in found], [p["height"] for p in found],
+                                   f"Peaks of {name}", "scatter", "#e41a1c", marker="down triangle", size=9)
+        if g:
+            g.render()
+            self.activate(g.name)
+
+    def multipeak_dialog(self):
+        g = self.need(GraphView)
+        if not g.data_plots():
+            raise UserError("This graph has no data plots.")
+        labels = [f"{q['book']}  {q['y']}" for q in g.data_plots()]
+        r = ask(self, "Multiple Peak Fit", [
+            ("shape", "Peak shape", list(peaks.PEAK_SHAPES)),
+            ("prom", "Minimum prominence for peak finding (blank = auto)", ""),
+            ("centers", "Or give centers, comma separated (optional)", ""), ("plot", "Dataset", labels)])
+        if not r:
+            return
+        p = g.data_plots()[labels.index(r["plot"])]
+        x, y, _, yc = plotting.plot_data(p, self.books)
+        centers = [num_or_none(c) for c in r["centers"].split(",") if num_or_none(c) is not None] or None
+        res = peaks.multipeak_fit(x, y, r["shape"], centers, num_or_none(r["prom"]))
+        self.snapshot(g)
+        xs = np.linspace(res["xmin"], res["xmax"], 800)
+        for k in range(len(res["peaks"])):
+            self.add_curve(g, xs, res["component"](k, xs), f"Peak {k + 1}", "line",
+                           plotting.COLORS[(k + 2) % len(plotting.COLORS)], "dash")
+        self.add_curve(g, xs, res["total"](xs), f"{r['shape']} multi-peak fit")
+        g.render()
+        pk = res["peaks"]
+        self.say(f"Multiple peak fit ({r['shape']}) of {p['book']} {yc.long_name or yc.name}: "
+                 f"{len(pk)} peaks, baseline = {res['baseline']:.6g}, R² = {res['R2']:.6f}\n" + "\n".join(
+                     f"  Peak {k + 1}: center = {q['center']:.6g}, height = {q['height']:.6g}, "
+                     f"FWHM = {q['fwhm']:.4g}, area = {q['area']:.6g}" for k, q in enumerate(pk)))
+        self.results_book("Peaks", [("Peak", "Label", [str(k + 1) for k in range(len(pk))])] +
+                          [(h, "Y", [q[h.lower()] for q in pk]) for h in ("Center", "Height", "FWHM", "Area")])
+        self.activate(g.name)
+
+    # ---------------------------------------------------------- statistics
+    def _stat_cols(self, minimum=1):
+        v, cols = self.chosen()
+        cols = [c for c in cols if c.role not in ("Label", "Disregard")]
+        if len(cols) < minimum:
+            raise UserError(f"Select at least {minimum} numeric column(s).")
+        return v, cols
+
+    def stats_descriptive(self):
+        v, cols = self._stat_cols()
+        res = [stats.descriptive(c.numeric()) for c in cols]
+        keys = list(dict.fromkeys(k for r in res for k in r))
+        self.results_book("Stats", [("Statistic", "Label", keys)] +
+                          [(c.label(), "Y", [r.get(k, math.nan) for k in keys]) for c, r in zip(cols, res)])
+
+    def stats_normality(self):
+        v, cols = self._stat_cols()
+        for c in cols:
+            r = stats.normality(c.numeric())
+            self.say(f"Shapiro-Wilk {v.wb.name} {c.label()}: W = {r['W']:.5f}, p = {r['p']:.4g} → "
+                     f"{'consistent with normal' if r['normal (p > 0.05)'] else 'not normal'} at α = 0.05")
+
+    def stats_frequency(self):
+        v, cols = self._stat_cols()
+        r = ask(self, "Frequency Count", [("bins", "Number of bins (blank = automatic)", "")])
+        if r is None:
+            return
+        bins = int(num_or_none(r["bins"])) if num_or_none(r["bins"]) else "auto"
+        for c in cols:
+            centers, counts, _ = stats.frequency(c.numeric(), bins)
+            bv = self.results_book("Freq", [(f"Bin center of {c.label()}", "X", centers.tolist()),
+                                            ("Count", "Y", counts.tolist())])
+            bv.selectColumn(1)
+            self.plot("column")
+
+    def stats_corr_matrix(self):
+        v, cols = self._stat_cols(2)
+        r = ask(self, "Correlation Matrix", [("method", "Method", ["pearson", "spearman", "kendall"])])
+        if r:
+            mat = stats.correlation_matrix([c.numeric() for c in cols], r["method"])
+            self.results_book("Corr", [("Column", "Label", [c.label() for c in cols])] +
+                              [(c.label(), "Y", mat[:, j].tolist()) for j, c in enumerate(cols)])
+
+    def stats_t1(self):
+        v, cols = self._stat_cols()
+        r = ask(self, "One-Sample t-Test", [("mu", "Hypothesized mean", "0")])
+        if r:
+            for c in cols:
+                t = stats.ttest_one(c.numeric(), num_or_none(r["mu"]) or 0.0)
+                self.say(f"One-sample t-test {c.label()} vs μ = {r['mu']}: t = {t['t']:.5g}, p = {t['p']:.4g}")
+
+    def stats_t2(self):
+        v, cols = self._stat_cols(2)
+        r = ask(self, "Two-Sample t-Test", [("eq", "Assume equal variances (otherwise Welch)", False)])
+        if r is not None:
+            t = stats.ttest_two(cols[0].numeric(), cols[1].numeric(), r["eq"])
+            self.say(f"{'Student' if r['eq'] else 'Welch'} t-test {cols[0].label()} vs {cols[1].label()}: "
+                     f"t = {t['t']:.5g}, p = {t['p']:.4g}")
+
+    def stats_paired(self):
+        v, cols = self._stat_cols(2)
+        t = stats.ttest_paired(cols[0].numeric(), cols[1].numeric())
+        self.say(f"Paired t-test {cols[0].label()} vs {cols[1].label()}: t = {t['t']:.5g}, p = {t['p']:.4g}")
+
+    def stats_anova(self):
+        v, cols = self._stat_cols(2)
+        r = stats.anova_oneway([c.numeric() for c in cols])
+        lines = [f"One-way ANOVA ({len(cols)} groups): F = {r['F']:.5g}, p = {r['p']:.4g}", "  Tukey HSD:"]
+        lines += [f"    {cols[i].label()} vs {cols[j].label()}: diff = {d:.5g}, p = {p:.4g}"
+                  for i, j, d, p in r["tukey"]]
+        self.say("\n".join(lines))
+
+    def stats_anova2(self):
+        v, cols = self.chosen()
+        if len(cols) != 3:
+            raise UserError("Select 3 columns: the values, then factor A, then factor B (one row per measurement).")
+        r = ask(self, "Two-Way ANOVA", [("inter", "Include the A × B interaction", True)])
+        if r is None:
+            return
+        n = len(cols[0])
+        fa = [cols[1].get(i) for i in range(n)]
+        fb = [cols[2].get(i) for i in range(n)]
+        rows = stats.anova_twoway(cols[0].data, fa, fb, r["inter"])
+        self.say(f"Two-way ANOVA of {cols[0].label()} by {cols[1].label()} and {cols[2].label()}\n" + "\n".join(
+            f"  {row['source']:<9} df = {row['df']:.0f}  SS = {row['SS']:.5g}" +
+            ("" if math.isnan(row["F"]) else f"  F = {row['F']:.5g}  p = {row['p']:.4g}") for row in rows))
+
+    def stats_corr(self):
+        v, cols = self._stat_cols(2)
+        r = stats.correlation(cols[0].numeric(), cols[1].numeric())
+        self.say(f"Correlation {cols[0].label()} vs {cols[1].label()}: " +
+                 ", ".join(f"{k} = {x:.5g}" for k, x in r.items()))
+
+    # ---------------------------------------------------------- tools
+    def tauc_dialog(self):
+        targets, _ = self.targets()
+        r = ask(self, "Tauc Plot", [("n", "Transition", ["Direct allowed (n = 2)", "Indirect allowed (n = 1/2)"])])
+        if not r:
+            return
+        n = 2.0 if r["n"].startswith("Direct") else 0.5
+        wb, xc, yc = targets[0]
+        if xc is None:
+            raise UserError("The absorbance column needs a wavelength X column (nm) to its left.")
+        hv, t = optics.tauc(*self.xy(wb, xc, yc), n)
+        bv = self.results_book("Tauc", [("Photon energy", "X", hv.tolist()),
+                                        (f"(A·hν)^{'2' if n == 2 else '1/2'}", "Y", t.tolist())])
+        bv.wb.columns[0].units = "eV"
+        bv.selectColumn(1)
+        self.plot("line")
+        self.say("Tauc plot made. Zoom into the straight part of the absorption edge, "
+                 "then use Tools → Band Gap from Visible Range.")
+
+    def tauc_gap(self):
+        g = self.need(GraphView)
+        if not g.data_plots():
+            raise UserError("Make a Tauc plot first.")
+        x, y, _, _ = plotting.plot_data(g.data_plots()[0], self.books)
+        lo, hi = g.xview()
+        gap, a, b = optics.tauc_gap(x, y, lo, hi)
+        self.snapshot(g)
+        xs = np.linspace(gap, hi, 50)
+        self.add_curve(g, xs, a + b * xs, f"Edge fit: Eg = {gap:.3f} eV", "fit")
+        g.spec.setdefault("reflines", []).append({"axis": "y", "value": 0.0})
+        for key in ("x", "y"):
+            g.spec[key] = dict(g.spec.get(key, {}), min=None, max=None)
+        g.render()
+        self.say(f"Band gap from the Tauc edge fitted between {lo:.4g} and {hi:.4g} eV: Eg = {gap:.4f} eV")
+
+    def about(self):
+        QMessageBox.about(self, "About Plotwise",
+                          f"<h3>Plotwise {__version__}</h3><p>Free, open-source data plotting, curve fitting "
+                          "and analysis for scientists.</p><p>MIT licence. Independent project, not affiliated "
+                          "with any commercial software vendor.</p>")
+
+
+def _excepthook(kind, value, tb):
+    # Last line of defence: show the error instead of letting Qt abort the app.
+    traceback.print_exception(kind, value, tb)
+    if QApplication.instance():
+        QMessageBox.critical(None, "Plotwise", f"{kind.__name__}: {value}")
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("Plotwise")
+    app.setOrganizationName("Plotwise")
+    sys.excepthook = _excepthook
+    w = MainWindow()
+    w.show()
+    for a in sys.argv[1:]:
+        if a.endswith(".plotwise"):
+            w.open_project(a)
+        elif os.path.exists(a):
+            w.import_file(a)
+    sys.exit(app.exec())

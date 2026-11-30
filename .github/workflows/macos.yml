@@ -33,7 +33,11 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: pytest -q
       - name: Build Plotwise.app
-        run: pyinstaller --windowed --noconfirm --name Plotwise --osx-bundle-identifier io.github.plotwise run_plotwise.py
+        run: pyinstaller --windowed --noconfirm --name Plotwise --osx-bundle-identifier io.github.plotwise --collect-all lmfit --collect-submodules statsmodels --collect-data matplotlib run_plotwise.py
+      - name: Smoke-test the built app
+        run: |
+          QT_QPA_PLATFORM=offscreen dist/Plotwise.app/Contents/MacOS/Plotwise &
+          sleep 15; kill -0 $! && kill $!
       - name: Make disk image
         run: hdiutil create -volname Plotwise -srcfolder dist/Plotwise.app -ov -format UDZO Plotwise-${{ matrix.arch }}.dmg
       - uses: actions/upload-artifact@v4

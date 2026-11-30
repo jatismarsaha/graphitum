@@ -2,8 +2,20 @@ import numpy as np
 import pytest
 from matplotlib.figure import Figure
 
-from plotwise import analysis as an
-from plotwise import core, fitting, graphs
+from plotwise import core
+from plotwise import plotting as graphs
+from plotwise.analysis import fitting, optics, peaks, signal, stats
+
+
+class _NS:  # one name for the analysis functions the tests below use
+    def __getattr__(self, k):
+        for mod in (signal, peaks, stats, optics):
+            if hasattr(mod, k):
+                return getattr(mod, k)
+        raise AttributeError(k)
+
+
+an = _NS()
 
 RNG = np.random.default_rng(3)
 
@@ -153,3 +165,60 @@ def test_bad_plot_is_reported_not_fatal():
     fig = Figure()
     graphs.render_graph(fig, g, {"B": wb})
     assert any("Not drawn" in t.get_text() for t in fig.texts)
+
+
+def test_aic_bic_prediction_and_residuals():
+    x = np.linspace(0, 10, 100)
+    y = 1 + 2 * x + RNG.normal(0, 0.3, x.size)
+    r1 = fitting.fit("Linear", x, y)
+    r3 = fitting.fit("Polynomial", x, y, order=5)
+    assert r1["BIC"] < r3["BIC"]  # the simpler true model wins on BIC
+    assert np.all(r1["prediction"](x) > r1["band"](x))
+    assert len(r1["residuals"]) == 100 and abs(np.mean(r1["residuals"])) < 0.1
+    assert "AIC" in fitting.fit_report(r1)
+
+
+def test_new_stats_and_signal():
+    rng = np.random.default_rng(5)
+    a = np.repeat(["lo", "hi"], 40)
+    b = np.tile(np.repeat(["p", "q"], 20), 2)
+    v = (a == "hi") * 3.0 + rng.normal(0, 0.5, 80)
+    rows = {r["source"]: r for r in stats.anova_twoway(v, a, b)}
+    assert rows["Factor A"]["p"] < 1e-10 and rows["Factor B"]["p"] > 0.001
+    m = stats.correlation_matrix([v, 2 * v, -v])
+    assert np.allclose(m[0], [1, 1, -1])
+    x = np.linspace(0, 10, 500)
+    base = signal.baseline_anchors(x, 0.5 * x + np.exp(-((x - 5) ** 2) * 4), [0, 2, 8, 10])
+    assert abs(base[250] - 2.5) < 0.05
+    f, pxx = signal.power_spectrum(np.arange(2000) * 0.001, np.sin(2 * np.pi * 50 * np.arange(2000) * 0.001))
+    assert abs(f[np.argmax(pxx)] - 50) < 1
+
+
+def test_scales_fonts_insets_residuals_matrix_and_layout_page(tmp_path):
+    wb = core.Workbook("B", 0)
+    wb.add_column("X").values = list(np.linspace(1, 10, 50))
+    wb.add_column("Y").values = list(np.exp(np.linspace(1, 10, 50) / 3))
+    p = {"book": "B", "sheet": "Sheet1", "x": "A", "y": "B", "kind": "line"}
+    for scale in graphs.SCALES:
+        g = graphs.new_graph("G", [dict(p)], font_family="DejaVu Serif", ticks="out", minor=False,
+                             x={"scale": scale}, y={"scale": scale},
+                             insets=[{"plots": [dict(p)], "x": {"min": 2, "max": 4}}])
+        fig = Figure()
+        graphs.render_graph(fig, g, {"B": wb})
+        fig.canvas.draw()
+        assert not any("Not drawn" in t.get_text() for t in fig.texts), scale
+    g = graphs.new_graph("R", [dict(p), {"xdata": [1, 2], "ydata": [0.1, -0.1], "kind": "scatter",
+                                         "residual": True}], layout="residuals")
+    fig = Figure()
+    graphs.render_graph(fig, g, {"B": wb})
+    assert len(fig.axes) == 2 and fig.axes[1].get_ylabel() == "Residual"
+    m = core.Matrix("M", np.outer(np.arange(5), np.arange(6)), 0, 5, 0, 4)
+    for kind in graphs.MATRIX_KINDS:
+        fig = Figure()
+        graphs.render_graph(fig, graphs.new_graph("M", [{"matrix": "M", "kind": kind}]), {}, {"M": m})
+        fig.canvas.draw()
+    page = graphs.new_page("L", ["G", "R", "gone"], cols=2)
+    for ext in ("png", "svg", "pdf", "eps"):
+        out = tmp_path / f"page.{ext}"
+        graphs.export_page(page, {"G": g, "R": g}, {"B": wb}, str(out), dpi=150)
+        assert out.stat().st_size > 1000, ext
