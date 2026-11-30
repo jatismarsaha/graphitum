@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QInputDia
                                QTreeWidgetItem)
 
 from .. import __version__, core, plotting
-from ..analysis import fitting, multivariate, optics, peaks, signal, stats
+from ..analysis import fitting, fitting_more, multivariate, optics, peaks, signal, stats
 from . import theme
 from .composer import LayoutView
 from .console import Console
@@ -216,10 +216,14 @@ class MainWindow(QMainWindow):
         add(mf, "Fit Linear", lambda: self.quick_fit("Linear"))
         add(mf, "Fit Polynomial...", lambda: self.fit_dialog("Polynomial"))
         add(mf, "Nonlinear Curve Fit...", lambda: self.fit_dialog("Gauss"), "Ctrl+Y", "fit")
+        add(mf, "Global Fit (shared parameters)...", self.global_fit_dialog)
+        add(mf, "Compare Two Models...", self.compare_dialog)
+        add(mf, "Surface Fit (XYZ)...", self.surface_fit_dialog)
         mp = m.addMenu("Peaks and Baseline")
         add(mp, "Subtract Baseline...", self.baseline_dialog)
         add(mp, "Find Peaks...", self.find_peaks_dialog, icon="peak")
         add(mp, "Multiple Peak Fit...", self.multipeak_dialog)
+        add(mp, "Peak Analyzer (guided)...", self.peak_analyzer)
 
         m = mb.addMenu("&Statistics")
         add(m, "Descriptive Statistics", self.stats_descriptive, icon="stats")
@@ -1119,13 +1123,22 @@ class MainWindow(QMainWindow):
                         p0=p0 or None, fixed=fixed, bounds=bounds, expr=d.expr.text(),
                         params=d.pnames.text().split(","),
                         xrange=g.xview() if d.in_view.isChecked() else None, band=d.band.isChecked(),
-                        prediction=d.pred.isChecked(), residuals=d.resid.isChecked())
+                        prediction=d.pred.isChecked(), residuals=d.resid.isChecked(),
+                        method=d.method.currentText().split(" ")[0].lower())
 
-    def do_fit(self, g, index, name, order=2, band=False, prediction=False, residuals=False, **opts):
+    def do_fit(self, g, index, name, order=2, band=False, prediction=False, residuals=False, method="least",
+               **opts):
         p = g.data_plots()[index]
         x, y, e, yc = plotting.plot_data(p, self.books)
         try:
-            r = fitting.fit(name, x, y, e, order, **opts)
+            if method == "robust":
+                r = fitting_more.fit_robust(name, x, y, order, **opts)
+            elif method == "orthogonal":
+                xe = plotting.render._extra(p, self.books, "xerr", len(y))
+                r = fitting_more.fit_odr(name, x, y, xe, e, order, opts.get("expr"), opts.get("params"))
+                band = prediction = False  # bands come from the least-squares covariance
+            else:
+                r = fitting.fit(name, x, y, e, order, **opts)
         except Exception as ex:
             QMessageBox.critical(self, "Fit failed", str(ex))
             return None
@@ -1133,9 +1146,9 @@ class MainWindow(QMainWindow):
         xs = np.linspace(r["xmin"], r["xmax"], 400)
         ys = r["func"](xs)
         label = f"{name} fit of {yc.long_name or yc.name}"
-        for on, fn, text, color in [(prediction, r["prediction"], "95% prediction band", "#1f4fd8"),
-                                    (band, r["band"], "95% confidence band", "#e41a1c")]:
-            if on:
+        for on, fn, text, color in [(prediction, r.get("prediction"), "95% prediction band", "#1f4fd8"),
+                                    (band, r.get("band"), "95% confidence band", "#e41a1c")]:
+            if on and fn is not None:
                 h = fn(xs)
                 ok = np.isfinite(ys) & np.isfinite(h)
                 g.spec["plots"].append({"xdata": xs[ok].tolist(), "ydata": ys[ok].tolist(), "kind": "band",
@@ -1147,13 +1160,131 @@ class MainWindow(QMainWindow):
                            residual=True, size=4, marker="circle")
             g.spec["layout"] = "residuals"
         g.render()
-        self.say(fitting.fit_report(r, f"[{p['book']} {p['y']}]"))
+        self.say(fitting.fit_report(r, f"[{p['book']} {p['y']}]")
+                 + (f"\n  points more than 3 sigma off the robust fit: {r['outliers']}" if "outliers" in r else ""))
         self.results_book("Fit", [
             ("Parameter", "Label", r["params"] + ["N", "R^2", "Adj. R^2", "Reduced Chi^2", "AIC", "BIC"]),
             ("Value", "Y", r["values"] + [float(r["N"]), r["R2"], r["AdjR2"], r["RedChi2"], r["AIC"], r["BIC"]]),
             ("Standard Error", "yErr", list(r["errors"]))])
         self.activate(g.name)
         return r
+
+    def global_fit_dialog(self):
+        g = self.need(GraphView)
+        plots = g.data_plots()
+        if len(plots) < 2:
+            raise UserError("Put two or more datasets on one graph first (Graph > Add Selected Columns to Graph).")
+        r = ask(self, "Global Fit", [("func", "Function", [n for n in fitting.FIT_NAMES if n != "Custom"]),
+                                     ("shared", "Shared parameters (comma separated)", "t1")])
+        if not r:
+            return
+        data = [plotting.plot_data(p, self.books)[:3] for p in plots]
+        res = fitting_more.global_fit(r["func"], data, [s.strip() for s in r["shared"].split(",") if s.strip()])
+        self.snapshot(g)
+        for i, (lo, hi) in enumerate(res["ranges"]):
+            xs = np.linspace(lo, hi, 400)
+            self.add_curve(g, xs, res["func"](xs, i), f"Global fit {i + 1}",
+                           color=plotting.COLORS[(i + 1) % len(plotting.COLORS)])
+        g.render()
+        lines = [f"Global {r['func']} fit of {len(data)} datasets ({res['formula']})",
+                 "  shared: " + ", ".join(f"{k} = {v:.6g} ± {e:.3g}" for k, (v, e) in res["shared"].items())]
+        for i, per in enumerate(res["per"]):
+            lines.append(f"  dataset {i + 1} ({plots[i]['book']} {plots[i]['y']}): " +
+                         ", ".join(f"{k} = {v:.6g} ± {e:.3g}" for k, (v, e) in per.items()) + f", R² = {res['R2'][i]:.5f}")
+        lines.append(f"  reduced χ² = {res['RedChi2']:.4g}, AIC = {res['AIC']:.5g}")
+        self.say("\n".join(lines))
+        return res
+
+    def compare_dialog(self):
+        g = self.need(GraphView)
+        plots = g.data_plots()
+        if not plots:
+            raise UserError("This graph has no data to fit.")
+        names = [n for n in fitting.FIT_NAMES if n != "Custom"]
+        r = ask(self, "Compare Two Models", [("a", "Model 1", names), ("b", "Model 2", names[1:] + names[:1]),
+                                             ("order", "Polynomial order (if used)", 3)])
+        if not r:
+            return
+        x, y, e, _ = plotting.plot_data(plots[0], self.books)
+        f1, f2 = fitting.fit(r["a"], x, y, e, r["order"]), fitting.fit(r["b"], x, y, e, r["order"])
+        c = fitting_more.compare_models(f1, f2)
+        self.say(f"Model comparison on {plots[0]['book']} {plots[0]['y']}:\n"
+                 f"  {r['a']}: AIC = {c['AIC'][0]:.5g}, BIC = {c['BIC'][0]:.5g}, Akaike weight = {c['Akaike weight'][0]:.3f}\n"
+                 f"  {r['b']}: AIC = {c['AIC'][1]:.5g}, BIC = {c['BIC'][1]:.5g}, Akaike weight = {c['Akaike weight'][1]:.3f}\n"
+                 f"  preferred by AIC: {c['preferred (AIC)']}" + (f"\n  F-test: {c['F-test']}" if "F-test" in c else ""))
+        return c
+
+    def surface_fit_dialog(self):
+        v = self.need(BookView)
+        cols = {r: next((c for c in v.wb.columns if c.role == r), None) for r in ("X", "Y", "Z")}
+        if None in cols.values():
+            raise UserError("Set one column each as X, Y and Z first.")
+        r = ask(self, "Surface Fit", [("model", "Surface", list(fitting_more.SURFACES))])
+        if not r:
+            return
+        n = min(len(c) for c in cols.values())
+        res = fitting_more.fit_surface(r["model"], *(cols[k].data[:n] for k in ("X", "Y", "Z")))
+        self.say(f"{r['model']} surface fit: " + ", ".join(
+            f"{p} = {val:.6g} ± {err:.3g}" for p, val, err in zip(res["params"], res["values"], res["errors"]))
+            + f", R² = {res['R2']:.6f}, N = {res['N']}")
+        xs = np.linspace(np.nanmin(cols["X"].data), np.nanmax(cols["X"].data), 60)
+        ys = np.linspace(np.nanmin(cols["Y"].data), np.nanmax(cols["Y"].data), 60)
+        X, Y = np.meshgrid(xs, ys)
+        mv = self.new_matrix(core.Matrix(self.unique("MFit"), res["func"](X, Y), xs[0], xs[-1], ys[0], ys[-1],
+                                         f"{r['model']} fit"))
+        self.activate(mv.name)
+        self.plot_matrix("contour")
+        return res
+
+    def peak_analyzer(self):
+        """Guided peak analysis: baseline, then find, then fit all peaks, then a report."""
+        g = self.need(GraphView)
+        plots = g.data_plots()
+        if not plots:
+            raise UserError("This graph has no data plots.")
+        labels = [f"{q['book']}  {q['y']}" for q in plots]
+        r = ask(self, "Peak Analyzer", [
+            ("plot", "1. Dataset", labels),
+            ("baseline", "2. Baseline", ["Asymmetric least squares", "Polynomial", "None"]),
+            ("lam", "   ALS smoothness λ", "1e5"), ("order", "   Polynomial order", 1),
+            ("prom", "3. Peak finding: minimum prominence (blank = auto)", ""),
+            ("shape", "4. Peak shape", list(peaks.PEAK_SHAPES))])
+        if not r:
+            return
+        p = plots[labels.index(r["plot"])]
+        x, y, _, yc = plotting.plot_data(p, self.books)
+        xs, ys = signal.clean(x, y)
+        if r["baseline"].startswith("Asym"):
+            base = signal.baseline_als(ys, num_or_none(r["lam"]) or 1e5, 0.01)
+        elif r["baseline"] == "Polynomial":
+            base = signal.baseline_poly(xs, ys, r["order"])
+        else:
+            base = np.zeros_like(ys)
+        res = peaks.multipeak_fit(xs, ys - base, r["shape"], None, num_or_none(r["prom"]))
+        self.snapshot(g)
+        grid = np.linspace(res["xmin"], res["xmax"], 800)
+        b_on_grid = np.interp(grid, xs, base)
+        if r["baseline"] != "None":
+            self.add_curve(g, xs, base, "Baseline", "line", "#777777", "dash")
+        for k in range(len(res["peaks"])):
+            self.add_curve(g, grid, res["component"](k, grid) + b_on_grid, f"Peak {k + 1}", "line",
+                           plotting.COLORS[(k + 2) % len(plotting.COLORS)], "dash")
+        self.add_curve(g, grid, res["total"](grid) + b_on_grid, f"{r['shape']} peak fit")
+        resid = ys - base - res["total"](xs)
+        self.add_curve(g, xs, resid, "Residuals", "scatter", "#555555", residual=True, size=3, marker="circle")
+        g.spec["layout"] = "residuals"
+        g.render()
+        pk = res["peaks"]
+        total_area = sum(q["area"] for q in pk) or 1.0
+        self.say(f"Peak Analyzer ({r['baseline']} baseline, {r['shape']} peaks) on {p['book']} "
+                 f"{yc.long_name or yc.name}: {len(pk)} peaks, R² = {res['R2']:.6f}\n" + "\n".join(
+                     f"  Peak {k + 1}: center = {q['center']:.6g}, height = {q['height']:.6g}, FWHM = {q['fwhm']:.4g}, "
+                     f"area = {q['area']:.6g} ({100 * q['area'] / total_area:.1f}%)" for k, q in enumerate(pk)))
+        self.results_book("Peaks", [("Peak", "Label", [str(k + 1) for k in range(len(pk))])] +
+                          [(h, "Y", [q[h.lower()] for q in pk]) for h in ("Center", "Height", "FWHM", "Area")] +
+                          [("Area %", "Y", [100 * q["area"] / total_area for q in pk])])
+        self.activate(g.name)
+        return res
 
     # ---------------------------------------------------------- peaks
     def baseline_dialog(self):

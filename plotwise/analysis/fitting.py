@@ -143,6 +143,11 @@ FITS = {
                   "y = y0 + A/(sqrt(2pi)*w*x)*exp(-ln(x/xc)^2/(2w^2))"),
     "Power": (_allometric, ["a", "b"], _g_allo, "y = a*x^b"),
 }
+from .fitlib import LIB as _LIB  # noqa: E402
+
+for _name, (_cat, _f, _names, _g, _form, _ex, _xr) in _LIB.items():
+    FITS.setdefault(_name, (_f, _names, _g, "y = " + _form))
+CATEGORY = {n: (_LIB[n][0] if n in _LIB else "Other") for n in FITS}
 FIT_NAMES = list(FITS) + ["Polynomial", "Custom"]
 
 
@@ -229,7 +234,8 @@ def fit(name, x, y, yerr=None, order=2, p0=None, fixed=None, bounds=None,
     if len(x) <= k:
         raise ValueError(f"{name} needs more than {k} valid points, got {len(x)}")
     with np.errstate(all="ignore"):
-        start = np.array(p0 if p0 is not None else guess(x, y), float)
+        start = p0 if p0 is not None else guess(x, y)
+        start = np.array(start if start is not None else np.ones(len(names)), float)
     if not np.all(np.isfinite(start)):
         start = np.where(np.isfinite(start), start, 1.0)
     lm = _lm_model(f, names)

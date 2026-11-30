@@ -21,8 +21,11 @@ class FitDialog(QDialog):
         self.plot = QComboBox()
         for p in graph.data_plots():
             self.plot.addItem(f"{p['book']}  {p['y']}")
+        self.category = QComboBox()
+        self.category.addItems(["All"] + sorted(set(fitting.CATEGORY.values())) + ["Polynomial / Custom"])
         self.func = QComboBox()
         self.func.addItems(fitting.FIT_NAMES)
+        self.category.currentTextChanged.connect(self._filter)
         self.func.setCurrentText(default)
         self.order = QSpinBox()
         self.order.setRange(1, 9)
@@ -32,6 +35,7 @@ class FitDialog(QDialog):
         self.formula = QLabel()
         self.formula.setWordWrap(True)
         f.addRow("Dataset", self.plot)
+        f.addRow("Category", self.category)
         f.addRow("Function", self.func)
         f.addRow("Polynomial order", self.order)
         f.addRow("Custom y =", self.expr)
@@ -54,6 +58,10 @@ class FitDialog(QDialog):
         self.pred = QCheckBox("95% prediction band")
         self.resid = QCheckBox("Residuals panel under the graph")
         self.resid.setChecked(True)
+        self.method = QComboBox()
+        self.method.addItems(["Least squares (Levenberg-Marquardt)", "Robust (ignore outliers)",
+                              "Orthogonal distance (errors in X and Y)"])
+        lay.addWidget(self.method)
         for w in (self.in_view, self.band, self.pred, self.resid):
             lay.addWidget(w)
         lay.addWidget(QLabel("Error bars on the data, when present, weight the fit (1/σ²). "
@@ -68,6 +76,18 @@ class FitDialog(QDialog):
         self.order.valueChanged.connect(self.fill)
         self.expr.editingFinished.connect(self.fill)
         self.pnames.editingFinished.connect(self.fill)
+        self.fill()
+
+    def _filter(self, cat):
+        keep = self.func.currentText()
+        names = (fitting.FIT_NAMES if cat == "All" else ["Polynomial", "Custom"] if cat == "Polynomial / Custom"
+                 else [n for n in fitting.FIT_NAMES if fitting.CATEGORY.get(n) == cat])
+        self.func.blockSignals(True)
+        self.func.clear()
+        self.func.addItems(names)
+        if keep in names:
+            self.func.setCurrentText(keep)
+        self.func.blockSignals(False)
         self.fill()
 
     def opts(self):

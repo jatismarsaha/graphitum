@@ -86,7 +86,8 @@ def test_statistics():
         an.anova_oneway([[1.0], [2.0]])
 
 
-@pytest.mark.parametrize("name", [n for n in fitting.FITS])
+@pytest.mark.parametrize("name", ["Linear", "Gauss", "GaussAmp", "Lorentz", "Voigt", "ExpDecay1", "ExpDecay2",
+                                  "ExpGrow1", "Boltzmann", "Logistic", "Hill", "Sine", "LogNormal", "Power"])
 def test_every_builtin_model_fits_its_own_curve(name):
     f, names, guess, _ = fitting.FITS[name]
     x = np.linspace(0.5, 10, 300)
@@ -287,3 +288,15 @@ def test_y_axis_break_splits_the_range():
     fig = Figure()
     graphs.render_graph(fig, g, {"B": wb})
     assert len(fig.axes) == 1
+
+
+@pytest.mark.parametrize("name", sorted(__import__("plotwise.analysis.fitlib", fromlist=["LIB"]).LIB))
+def test_library_model_recovers_its_example(name):
+    from plotwise.analysis.fitlib import LIB
+    cat, f, names, g, form, ex, xr = LIB[name]
+    x = np.geomspace(*xr, 300) if name == "DebyeRelax" else np.linspace(*xr, 300)
+    y = f(x, *ex)
+    y = y + np.random.default_rng(abs(hash(name)) % 2 ** 32).normal(0, 1e-3 * np.ptp(y), x.size)
+    r = fitting.fit(name, x, y)
+    assert r["R2"] > 0.995, (name, r["values"])
+    assert len(ex) == len(names) and cat in __import__("plotwise.analysis.fitlib", fromlist=["CATEGORIES"]).CATEGORIES
