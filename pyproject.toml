@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "graphitum"
-version = "0.3.0"
+version = "0.4.0"
 description = "Free, open-source data plotting and curve fitting for scientists, made for macOS"
 readme = "README.md"
 license = {text = "MIT"}
