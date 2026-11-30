@@ -296,7 +296,8 @@ def test_library_model_recovers_its_example(name):
     cat, f, names, g, form, ex, xr = LIB[name]
     x = np.geomspace(*xr, 300) if name == "DebyeRelax" else np.linspace(*xr, 300)
     y = f(x, *ex)
-    y = y + np.random.default_rng(abs(hash(name)) % 2 ** 32).normal(0, 1e-3 * np.ptp(y), x.size)
+    rng = np.random.default_rng(__import__('zlib').crc32(name.encode()))  # same seed every run, on every machine
+    y = y + rng.normal(0, 1e-3 * np.ptp(y), x.size)
     r = fitting.fit(name, x, y)
     assert r["R2"] > 0.995, (name, r["values"])
     assert len(ex) == len(names) and cat in __import__("graphitum.analysis.fitlib", fromlist=["CATEGORIES"]).CATEGORIES
