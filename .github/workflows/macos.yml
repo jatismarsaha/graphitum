@@ -32,12 +32,18 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: pytest -q
+      - name: Real-window check (drives the app on this Mac and saves screenshots)
+        run: python tools/screenshots.py mac-screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-screenshots-${{ matrix.arch }}
+          path: mac-screenshots
       - name: Build Plotwise.app
         run: pyinstaller --windowed --noconfirm --name Plotwise --osx-bundle-identifier io.github.plotwise --collect-all lmfit --collect-submodules statsmodels --collect-data matplotlib run_plotwise.py
       - name: Smoke-test the built app
         run: |
-          QT_QPA_PLATFORM=offscreen dist/Plotwise.app/Contents/MacOS/Plotwise &
-          sleep 15; kill -0 $! && kill $!
+          dist/Plotwise.app/Contents/MacOS/Plotwise &
+          sleep 20; kill -0 $! && kill $!   # still running after 20 s = started without crashing
       - name: Make disk image
         run: hdiutil create -volname Plotwise -srcfolder dist/Plotwise.app -ov -format UDZO Plotwise-${{ matrix.arch }}.dmg
       - uses: actions/upload-artifact@v4
