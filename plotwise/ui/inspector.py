@@ -53,6 +53,8 @@ class Inspector(QScrollArea):
         self._combo(f, "Coordinates", g, "type", ["cartesian", "polar"])
         self._dspin(f, "Waterfall offset", g, "offset")
         self._combo(f, "Color map", g, "cmap", plotting.CMAPS)
+        self._combo(f, "Colours", g, "palette", list(plotting.PALETTES))
+        self._combo(f, "Export size", g, "size", list(plotting.FIGURE_SIZES))
         lay.addWidget(box)
         right = any(p.get("axis") == "right" for p in g["plots"])
         for key, label in [("x", "Bottom X axis"), ("y", "Left Y axis")] + ([("y2", "Right Y axis")] if right else []):

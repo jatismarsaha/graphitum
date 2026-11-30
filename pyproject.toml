@@ -20,3 +20,6 @@ plotwise = "plotwise.ui.main_window:main"
 
 [tool.setuptools.packages.find]
 include = ["plotwise*"]
+
+[tool.setuptools.package-data]
+plotwise = ["samples/*.csv"]

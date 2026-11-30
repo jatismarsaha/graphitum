@@ -2,6 +2,14 @@
 import json
 
 COLORS = ["#000000", "#e41a1c", "#1f4fd8", "#1a9850", "#984ea3", "#ff7f00", "#a65628", "#00a0b0"]
+# Okabe & Ito (2008): distinguishable with every common form of colour blindness
+PALETTES = {"classic": COLORS,
+            "colour-blind safe": ["#000000", "#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7"],
+            "greyscale": ["#000000", "#555555", "#888888", "#aaaaaa", "#333333", "#777777", "#999999", "#bbbbbb"]}
+# Common journal figure widths (inches); height keeps a 4:3 shape
+FIGURE_SIZES = {"Screen (fit window)": None, "Single column (3.5 in / 8.9 cm)": (3.5, 2.6),
+                "1.5 column (5.5 in / 14 cm)": (5.5, 4.1), "Double column (7.2 in / 18.3 cm)": (7.2, 5.0),
+                "Slide 16:9 (10 x 5.6 in)": (10.0, 5.6)}
 MARKERS = {"square": "s", "circle": "o", "up triangle": "^", "down triangle": "v", "diamond": "D",
            "star": "*", "hexagon": "h", "plus": "+", "cross": "x", "none": ""}
 MARKER_CYCLE = ["square", "circle", "up triangle", "down triangle", "diamond", "star", "hexagon", "plus"]
@@ -35,7 +43,7 @@ def axis_scale(cfg):
     return cfg.get("scale") or ("log10" if cfg.get("log") else "linear")
 
 
-TEMPLATE_KEYS = ("legend", "legend_loc", "legend_xy", "grid", "font", "font_family", "ticks", "minor", "offset",
+TEMPLATE_KEYS = ("palette", "size", "legend", "legend_loc", "legend_xy", "grid", "font", "font_family", "ticks", "minor", "offset",
                  "layout", "type", "cmap", "x", "y", "y2")
 PLOT_STYLE_KEYS = ("color", "marker", "linestyle", "linewidth", "size", "kind", "hollow")
 

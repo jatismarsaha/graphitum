@@ -22,18 +22,25 @@ Status: ✅ done · 🔨 in progress · ⏳ planned
 - Statistical plots: Q-Q / probability plot, CDF, scatter matrix, grouped and stacked columns,
   stacked area, ridgeline, correlation heatmap, Bland-Altman
 
-## Milestone 7: More graph types and on-canvas editing ⏳
+## Milestone 7: More graph types and on-canvas editing ✅
 - Ternary, polar heatmap, wind rose, radar/spider, vector/quiver, streamline, Sankey, waterfall 3D,
   3D bars, error-band line, lollipop, bubble map, broken axes, double-X
 - Drag legends and text on the canvas, click a curve to select and edit it, axis breaks
 - Multi-layer graphs with linked axes; merge and extract graphs
 
-## Milestone 8: Fitting depth ⏳
+## Milestone 8: Fitting depth ✅ (50 functions so far; the library keeps growing)
 - Function library to ~100 models (peak, growth, sigmoid, rational, exponential, waveform, pharmacology)
 - Global fitting with shared parameters across datasets; concatenated fits
 - Weighting methods, robust regression, orthogonal distance regression, implicit and surface (XYZ) fitting
 - Model comparison (F-test, AIC/BIC ranking), fit with X and Y errors, fitting-function builder
 - Peak Analyzer: guided baseline → find → fit → report, 25+ peak shapes
+
+## Researcher-friendly ✅
+- Start page with plain first steps; sample datasets for 10 fields
+- Analyses by field: solar-cell J-V (Voc, Jsc, FF, PCE, Rs, Rsh), dose-response IC50, Michaelis-Menten,
+  Arrhenius activation energy, first-order kinetics, growth doubling time, Urbach energy, TRPL lifetimes
+- Stats Advisor (which test should I use?) and a plain-language sentence under every test result
+- Journal figure sizes on export and a colour-blind-safe palette
 
 ## Milestone 9: Data handling and batch work ⏳
 - Import: HDF5, NetCDF, MATLAB .mat, SPC, JCAMP-DX, instrument ASCII themes; drag-and-drop folders

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QInputDia
                                QTreeWidgetItem)
 
 from .. import __version__, core, plotting
-from ..analysis import fitting, fitting_more, multivariate, optics, peaks, signal, stats
+from ..analysis import fitting, fitting_more, multivariate, optics, peaks, recipes, signal, stats
 from . import theme
 from .composer import LayoutView
 from .console import Console
@@ -25,6 +25,16 @@ from .inspector import Inspector
 from .nlfit_dialog import FitDialog
 from .windows import MatrixView, NoteView
 from .worksheet import BookView, num_or_none
+
+SAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples")
+
+
+def sample_names():
+    try:
+        return sorted(f[:-4] for f in os.listdir(SAMPLES) if f.endswith(".csv"))
+    except OSError:  # a build without the sample files still starts
+        return []
+
 
 TEMPLATE_DIR = os.path.join(os.path.expanduser("~"), ".plotwise", "templates")
 FOLDERS = {"Workbook": "Workbooks", "Graph": "Graphs", "Matrix": "Matrices", "Layout": "Layouts", "Notes": "Notes"}
@@ -107,6 +117,7 @@ class MainWindow(QMainWindow):
         self.resize(1400, 880)
         self.statusBar().showMessage("Ready")
         self.new_book()
+        self.show_start()
         self.dirty = False
         self.history.clear()
         self._title()
@@ -143,6 +154,9 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         add(m, "Import Data...", self.import_dialog, "Ctrl+I", "import")
         add(m, "Import with Options...", lambda: self.import_dialog(options=True))
+        ms = m.addMenu("Open Sample Data")
+        for name in sample_names():
+            add(ms, name, lambda n=name: self.open_sample(n))
         add(m, "Export Worksheet...", self.export_sheet_dialog)
         add(m, "Export Graph...", self.export_dialog, "Ctrl+E", "export")
         add(m, "Copy Graph as Image", lambda: self.need(GraphView).copy_image(), "Ctrl+Shift+C")
@@ -264,6 +278,19 @@ class MainWindow(QMainWindow):
         add(mv_, "Hierarchical Clustering (dendrogram)...", self.stats_hclust)
 
         m = mb.addMenu("&Tools")
+        add(m, "Stats Advisor (which test should I use?)...", self.stats_advisor, icon="stats")
+        add(m, "Start Page", self.show_start)
+        mf_ = m.addMenu("Analyses by Field")
+        for label, slot in [("Solar Cells: J-V Parameters (Voc, Jsc, FF, PCE)...", self.recipe_jv),
+                            ("Pharmacology: Dose-Response (IC50/EC50)", self.recipe_dose),
+                            ("Biochemistry: Michaelis-Menten (Vmax, Km)", self.recipe_mm),
+                            ("Chemistry: Arrhenius Activation Energy", self.recipe_arrhenius),
+                            ("Chemistry: First-Order Kinetics (half-life)", self.recipe_kinetics),
+                            ("Microbiology: Growth Doubling Time", self.recipe_doubling),
+                            ("Materials: Urbach Energy from Visible Range", self.recipe_urbach),
+                            ("Photophysics: TRPL Lifetimes (bi-exponential)", self.recipe_trpl)]:
+            add(mf_, label, slot)
+        m.addSeparator()
         add(m, "Tauc Plot (UV-Vis band gap)...", self.tauc_dialog)
         add(m, "Band Gap from Visible Range", self.tauc_gap)
         m.addSeparator()
@@ -354,7 +381,7 @@ class MainWindow(QMainWindow):
             return sub.widget()
         # graphs: menus act on the latest graph even when a workbook has focus;
         # anything: with no active window (focus in a dock, or hidden), use the latest one
-        if cls is GraphView or sub is None:
+        if cls is GraphView or sub is None or sub.widget().kind == "Start":
             for v in reversed(self.views):
                 if isinstance(v, cls):
                     return v
@@ -392,6 +419,9 @@ class MainWindow(QMainWindow):
         return view
 
     def remove_window(self, view):
+        if view.kind == "Start":  # not part of the project: close without asking
+            self.views.remove(view)
+            return True
         if not self.quiet:
             q = QMessageBox.question(self, "Plotwise", f"Delete {view.name} from the project?")
             if q != QMessageBox.Yes:
@@ -706,6 +736,12 @@ class MainWindow(QMainWindow):
     def export_view(self, view, path, dpi=300):
         if isinstance(view, LayoutView):
             view.savefig(path, dpi)
+        elif plotting.FIGURE_SIZES.get(view.spec.get("size") or ""):
+            from matplotlib.figure import Figure
+            fig = Figure(figsize=plotting.FIGURE_SIZES[view.spec["size"]])
+            spec = dict(view.spec, font=min(float(view.spec.get("font", 11)), 9))  # journal text size
+            plotting.render_graph(fig, spec, self.books, self.matrices)
+            fig.savefig(path, dpi=dpi)
         else:
             view.fig.savefig(path, dpi=dpi, bbox_inches="tight")
         self.say(f"Exported {view.name} to {path}" + ("" if path.lower().endswith((".svg", ".pdf", ".eps"))
@@ -1391,8 +1427,8 @@ class MainWindow(QMainWindow):
         v, cols = self._stat_cols()
         for c in cols:
             r = stats.normality(c.numeric())
-            self.say(f"Shapiro-Wilk {v.wb.name} {c.label()}: W = {r['W']:.5f}, p {pfmt(r['p'])} → "
-                     f"{'consistent with normal' if r['normal (p > 0.05)'] else 'not normal'} at α = 0.05")
+            self.say(f"Shapiro-Wilk {v.wb.name} {c.label()}: W = {r['W']:.5f}, p {pfmt(r['p'])}\n  In words: "
+                     + recipes.interpret_p(r["p"], what="the data departs from a normal distribution"))
 
     def stats_frequency(self):
         v, cols = self._stat_cols()
@@ -1421,7 +1457,8 @@ class MainWindow(QMainWindow):
         if r:
             for c in cols:
                 t = stats.ttest_one(c.numeric(), num_or_none(r["mu"]) or 0.0)
-                self.say(f"One-sample t-test {c.label()} vs μ = {r['mu']}: t = {t['t']:.5g}, p {pfmt(t['p'])}")
+                self.say(f"One-sample t-test {c.label()} vs μ = {r['mu']}: t = {t['t']:.5g}, p {pfmt(t['p'])}\n"
+                         f"  In words: " + recipes.interpret_p(t["p"], what=f"the mean differs from {r['mu']}"))
 
     def stats_t2(self):
         v, cols = self._stat_cols(2)
@@ -1429,12 +1466,13 @@ class MainWindow(QMainWindow):
         if r is not None:
             t = stats.ttest_two(cols[0].numeric(), cols[1].numeric(), r["eq"])
             self.say(f"{'Student' if r['eq'] else 'Welch'} t-test {cols[0].label()} vs {cols[1].label()}: "
-                     f"t = {t['t']:.5g}, p {pfmt(t['p'])}")
+                     f"t = {t['t']:.5g}, p {pfmt(t['p'])}\n  In words: " + recipes.interpret_p(t["p"], what="the two means differ"))
 
     def stats_paired(self):
         v, cols = self._stat_cols(2)
         t = stats.ttest_paired(cols[0].numeric(), cols[1].numeric())
-        self.say(f"Paired t-test {cols[0].label()} vs {cols[1].label()}: t = {t['t']:.5g}, p {pfmt(t['p'])}")
+        self.say(f"Paired t-test {cols[0].label()} vs {cols[1].label()}: t = {t['t']:.5g}, p {pfmt(t['p'])}\n"
+                 "  In words: " + recipes.interpret_p(t["p"], what="the paired values changed"))
 
     def stats_anova(self):
         v, cols = self._stat_cols(2)
@@ -1442,6 +1480,10 @@ class MainWindow(QMainWindow):
         lines = [f"One-way ANOVA ({len(cols)} groups): F = {r['F']:.5g}, p {pfmt(r['p'])}", "  Tukey HSD:"]
         lines += [f"    {cols[i].label()} vs {cols[j].label()}: diff = {d:.5g}, p {pfmt(p)}"
                   for i, j, d, p in r["tukey"]]
+        lines.append("  In words: " + recipes.interpret_p(r["p"], what="at least one group mean differs"))
+        sig = [f"{cols[i].label()} vs {cols[j].label()}" for i, j, d, p in r["tukey"] if p < 0.05]
+        if r["p"] < 0.05:
+            lines.append("  Pairs that differ (Tukey, p < 0.05): " + (", ".join(sig) or "none individually"))
         self.say("\n".join(lines))
 
     def stats_anova2(self):
@@ -1463,13 +1505,14 @@ class MainWindow(QMainWindow):
         v, cols = self._stat_cols(2)
         r = stats.correlation(cols[0].numeric(), cols[1].numeric())
         self.say(f"Correlation {cols[0].label()} vs {cols[1].label()}: " +
-                 ", ".join(f"{k} = {x:.5g}" for k, x in r.items()))
+                 ", ".join(f"{k} = {x:.5g}" for k, x in r.items()) + "\n  In words: " +
+                 recipes.interpret_r(r["Pearson r"]) + " " + recipes.interpret_p(r["Pearson p"], what="the correlation is real"))
 
     # ---------------------------------------------------------- more statistics
     def _say_test(self, name, cols, r):
         parts = [f"{k} = {v:.5g}" for k, v in r.items() if k != "p" and isinstance(v, (int, float))]
         self.say(f"{name}: {', '.join(c.label() for c in cols)}\n  " + ", ".join(parts)
-                 + (f", p {pfmt(r['p'])}" if "p" in r else ""))
+                 + (f", p {pfmt(r['p'])}\n  In words: " + recipes.interpret_p(r["p"]) if "p" in r else ""))
 
     def stats_test2(self, name, fn):
         v, cols = self._stat_cols(2)
@@ -1665,6 +1708,119 @@ class MainWindow(QMainWindow):
             g.spec[key] = dict(g.spec.get(key, {}), min=None, max=None)
         g.render()
         self.say(f"Band gap from the Tauc edge fitted between {lo:.4g} and {hi:.4g} eV: Eg = {gap:.4f} eV")
+
+    # ---------------------------------------------------------- researcher-friendly tools
+    def show_start(self):
+        from .start_page import StartPage
+        for v in self.views:
+            if isinstance(v, StartPage):
+                self.activate(v.name)
+                return v
+        page = StartPage(self)
+        self.views.append(page)
+        sub = Sub(self, page)
+        self.mdi.addSubWindow(sub)
+        sub.show()
+        self.mdi.setActiveSubWindow(sub)
+        return page
+
+    def open_sample(self, name):
+        v = self.import_file(os.path.join(SAMPLES, name + ".csv"))
+        if v is None:
+            return None
+        v.wb.name = v.wb.name  # keep the imported name
+        cols = [c for c in v.wb.columns if c.role == "Y"]
+        v.selectColumn(1 if len(v.wb.columns) > 1 else 0)
+        kind = "box" if name.startswith("Statistics") else "scatter" if len(cols) == 1 and v.wb.nrows() < 60 else "line"
+        if name.startswith("Statistics"):
+            v.selectAll()
+        return self.plot(kind)
+
+    def _xy_for_recipe(self):
+        targets, _ = self.targets()
+        wb, xc, yc = targets[0]
+        if xc is None:
+            raise UserError("This analysis needs an X column to the left of the Y column.")
+        return wb, xc, yc, *self.xy(wb, xc, yc)
+
+    def _say_recipe(self, title, res, notes=""):
+        def show(v):
+            if isinstance(v, float):
+                return "too high to resolve from this data" if v == math.inf else f"{v:.5g}"
+            return str(v)
+        lines = [title] + [f"  {k} = {show(v)}" for k, v in res.items() if k != "fit"]
+        self.say("\n".join(lines) + (f"\n  {notes}" if notes else ""))
+        self.results_book("Result", [("Quantity", "Label", [k for k in res if k != "fit"]),
+                                     ("Value", "Y", [float(v) if isinstance(v, (int, float)) else math.nan
+                                                     for k, v in res.items() if k != "fit"])])
+        return res
+
+    def recipe_jv(self):
+        wb, xc, yc, v, j = self._xy_for_recipe()
+        r = ask(self, "Solar Cell J-V", [("pin", "Light intensity (mW/cm²); 100 = one sun", "100"),
+                                         ("area", "Cell area (cm²), optional", "")])
+        if r is None:
+            return
+        res = recipes.solar_cell_jv(v, j, num_or_none(r["pin"]) or 100.0, num_or_none(r["area"]))
+        return self._say_recipe(f"Solar cell parameters ({wb.name} {yc.label()} vs {xc.label()})", res,
+                                "Current density must be in mA/cm² and voltage in V. Rs and Rsh are slope estimates.")
+
+    def _fit_recipe(self, title, fn, *, note=""):
+        wb, xc, yc, x, y = self._xy_for_recipe()
+        res = fn(x, y)
+        if "fit" in res:
+            g = self.active(GraphView)
+            if g is not None and g.data_plots():
+                f = res["fit"]
+                xs = np.linspace(f["xmin"], f["xmax"], 400)
+                self.snapshot(g)
+                self.add_curve(g, xs, f["func"](xs), f"{title} fit")
+                g.render()
+        return self._say_recipe(f"{title} ({wb.name} {yc.label()})", res, note)
+
+    def recipe_dose(self):
+        return self._fit_recipe("Dose-response", recipes.dose_response,
+                                note="X = concentration (not log). Four-parameter logistic fit on log10(concentration).")
+
+    def recipe_mm(self):
+        return self._fit_recipe("Michaelis-Menten", recipes.michaelis_menten)
+
+    def recipe_arrhenius(self):
+        return self._fit_recipe("Arrhenius", recipes.arrhenius, note="X must be temperature in kelvin.")
+
+    def recipe_kinetics(self):
+        return self._fit_recipe("First-order kinetics", recipes.first_order_kinetics)
+
+    def recipe_doubling(self):
+        return self._fit_recipe("Growth", recipes.doubling_time,
+                                note="Uses the steepest stretch of log(OD) as the exponential phase.")
+
+    def recipe_urbach(self):
+        g = self.need(GraphView)
+        if not g.data_plots():
+            raise UserError("Plot absorbance against photon energy (eV) first, then zoom to the tail.")
+        x, y, _, yc = plotting.plot_data(g.data_plots()[0], self.books)
+        lo, hi = g.xview()
+        return self._say_recipe(f"Urbach energy from {lo:.4g} to {hi:.4g} eV", recipes.urbach_energy(x, y, lo, hi),
+                                "X must be photon energy in eV; zoom to the straight part of ln(absorbance) first.")
+
+    def recipe_trpl(self):
+        g = self.need(GraphView)
+        if not g.data_plots():
+            raise UserError("Plot the TRPL decay first.")
+        r = self.do_fit(g, 0, "ExpDecay2")
+        if r:
+            y0, a1, t1, a2, t2 = r["values"]
+            avg = (a1 * t1 ** 2 + a2 * t2 ** 2) / (a1 * t1 + a2 * t2) if (a1 * t1 + a2 * t2) else math.nan
+            self.say(f"TRPL: tau1 = {t1:.4g}, tau2 = {t2:.4g}, amplitude-weighted average lifetime "
+                     f"= {avg:.4g} (same time unit as X)")
+        return r
+
+    def stats_advisor(self):
+        from .advisor import AdvisorDialog
+        d = AdvisorDialog(self)
+        d.exec()
+        return d
 
     def about(self):
         QMessageBox.about(self, "About Plotwise",

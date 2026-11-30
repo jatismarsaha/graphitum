@@ -6,7 +6,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.layout_engine import LayoutEngine
 
-from .graph import COLORS, LINESTYLES, MARKER_CYCLE, MARKERS, axis_scale
+from .graph import COLORS, PALETTES, LINESTYLES, MARKER_CYCLE, MARKERS, axis_scale
 
 
 class PanelLayout(LayoutEngine):
@@ -142,7 +142,8 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
     x, y, e, yc = plot_data(p, books)
     n = len(y)
     kind = p.get("kind", "line+symbol")
-    color = p.get("color") or COLORS[k % len(COLORS)]
+    pal = PALETTES.get(g.get("palette", "classic"), COLORS)
+    color = p.get("color") or pal[k % len(pal)]
     label = p.get("label") or ((yc.long_name or f"{p['book']} {yc.name}") if yc else "")
     marker = MARKERS.get(p.get("marker") or MARKER_CYCLE[k % len(MARKER_CYCLE)], "s")
     ls = LINESTYLES.get(p.get("linestyle", "solid"), "-")

@@ -39,7 +39,7 @@ jobs:
           name: mac-screenshots-${{ matrix.arch }}
           path: mac-screenshots
       - name: Build Plotwise.app
-        run: pyinstaller --windowed --noconfirm --name Plotwise --osx-bundle-identifier io.github.plotwise --collect-all lmfit --collect-submodules statsmodels --collect-data matplotlib run_plotwise.py
+        run: pyinstaller --windowed --noconfirm --name Plotwise --osx-bundle-identifier io.github.plotwise --collect-all lmfit --collect-submodules statsmodels --collect-data matplotlib --collect-data plotwise run_plotwise.py
       - name: Smoke-test the built app
         run: |
           dist/Plotwise.app/Contents/MacOS/Plotwise &
@@ -76,7 +76,7 @@ jobs:
           name: windows-screenshots
           path: windows-screenshots
       - name: Build Plotwise.exe
-        run: pyinstaller --windowed --noconfirm --name Plotwise --collect-all lmfit --collect-submodules statsmodels --collect-data matplotlib run_plotwise.py
+        run: pyinstaller --windowed --noconfirm --name Plotwise --collect-all lmfit --collect-submodules statsmodels --collect-data matplotlib --collect-data plotwise run_plotwise.py
       - name: Smoke-test the built app
         shell: pwsh
         run: |
