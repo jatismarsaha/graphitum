@@ -79,7 +79,8 @@ def test_right_click_menus_and_familiar_menu_order(qapp, monkeypatch):
     from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QMenu
     shown = []
-    monkeypatch.setattr(QMenu, "exec", lambda self, *a: shown.append([x.text() for x in self.actions()]))
+    from graphitum.ui import dialogs
+    monkeypatch.setattr(dialogs, "popup", lambda menu, pos: shown.append([x.text() for x in menu.actions()]))
     w = pw.MainWindow()
     assert [a.text() for a in w.menuBar().actions()][:6] == ["&File", "&Edit", "&View", "&Plot", "&Column",
                                                              "&Worksheet"]

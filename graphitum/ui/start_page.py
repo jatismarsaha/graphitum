@@ -71,6 +71,7 @@ class StartPage(QScrollArea):
                                                                                   "Photophysics"))])
             for n in names:
                 menu.addAction(m.acts[n])
-            menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+            from . import dialogs
+            dialogs.popup(menu, button.mapToGlobal(button.rect().bottomLeft()))
         else:
             m.guard(getattr(m, action))

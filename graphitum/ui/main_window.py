@@ -19,6 +19,7 @@ from ..analysis import fitting, fitting_more, multivariate, optics, peaks, recip
 from . import theme
 from .composer import LayoutView
 from .console import Console
+from . import dialogs
 from .dialogs import ask
 from .graph_window import GraphView
 from .inspector import Inspector
@@ -578,7 +579,7 @@ class MainWindow(QMainWindow):
                                        "Stacked column", "Area", "Histogram", "Box", "Violin", "Double-Y Axis"]),
                              None, "Descriptive Statistics", "Sort Worksheet by Column...", None,
                              "Add New Column", "Delete Column", "Clear Column"])
-        m.exec(widget.mapToGlobal(pos))
+        dialogs.popup(m, widget.mapToGlobal(pos))
 
     def _graph_menu(self, g, pos):
         self.activate(g.name)
@@ -588,7 +589,7 @@ class MainWindow(QMainWindow):
                              "Save Graph as Template...", "Apply Template..."])
         m.addSeparator()
         m.addAction("Properties...", self.focus_properties)
-        m.exec(g.canvas.mapToGlobal(pos))
+        dialogs.popup(m, g.canvas.mapToGlobal(pos))
 
     def new_matrix(self, m):
         self.matrices[m.name] = m

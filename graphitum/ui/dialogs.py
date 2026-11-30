@@ -41,3 +41,8 @@ def ask(parent, title, fields):
         else:
             out[key] = w.text()
     return out
+
+
+def popup(menu, global_pos):
+    """Show a context menu and return the chosen action. One place, so tests can replace it."""
+    return menu.exec(global_pos)

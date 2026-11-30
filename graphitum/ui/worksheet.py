@@ -164,7 +164,8 @@ class BookView(QWidget):
         ren = m.addAction("Rename Sheet...")
         dele = m.addAction("Delete Sheet")
         dele.setEnabled(len(self.wb.sheets) > 1)
-        a = m.exec(self.tabs.mapToGlobal(pos))
+        from . import dialogs
+        a = dialogs.popup(m, self.tabs.mapToGlobal(pos))
         if a is ren:
             name, ok = QInputDialog.getText(self, "Rename Sheet", "Sheet name", text=self.wb.sheets[i].name)
             if ok and name.strip() and name.strip() not in {s.name for s in self.wb.sheets}:

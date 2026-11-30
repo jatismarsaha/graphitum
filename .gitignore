@@ -4,3 +4,9 @@ build/
 dist/
 *.spec
 .pytest_cache/
+
+# local agent tooling and reverse-engineering output: never publish
+.rea/
+.mcp.json
+.claude/
+.antigravity/
