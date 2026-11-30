@@ -168,6 +168,11 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
                 linewidth=lw, alpha=alpha, label=label, drawstyle="steps-post" if p.get("step") else "default",
                 markerfacecolor="none" if p.get("hollow") else color)
         ln._pw_plot = k
+        if yc is not None and yc.mask and "ydata" not in p:  # masked points: shown, not used
+            rows = sorted(i for i in yc.mask if i < n)
+            xr = column(books, p, "x").data[:n] if p.get("x") else np.arange(1, n + 1, dtype=float)
+            ax.plot(np.asarray(xr, float)[rows], yc.data[rows], linestyle="", marker="x", color="#e41a1c",
+                    markersize=ms + 1, label="_masked")
         xe = _extra(p, books, "xerr", n)
         if e is not None or xe is not None:
             ax.errorbar(x, y, yerr=e, xerr=xe, fmt="none", ecolor=color, capsize=3, elinewidth=1)

@@ -14,6 +14,7 @@ def book_state(wb):
         for c in t.columns:
             c.data = c.data.copy()
             c.text = dict(c.text)
+            c.mask = set(getattr(c, "mask", ()))
         out.append(t)
     return {"sheets": out, "active": wb.active}
 

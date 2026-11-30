@@ -5,6 +5,7 @@ from .model import (META_FIELDS, META_LABELS, ROLES, Column, Matrix, Note, Sheet
                     is_num, letter, parse_cell)
 from .project import load_project, save_project
 from .undo import UndoStack, book_state, restore_book
+from . import reshape  # noqa: E402
 
 __all__ = ["SAFE", "column_stats", "evaluate", "recalc", "set_column_values", "EXPORT_FILTER",
            "IMPORT_FILTER", "export_sheet", "import_file", "sheet_frame", "META_FIELDS", "META_LABELS",

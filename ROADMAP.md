@@ -42,7 +42,7 @@ Status: ✅ done · 🔨 in progress · ⏳ planned
 - Stats Advisor (which test should I use?) and a plain-language sentence under every test result
 - Journal figure sizes on export and a colour-blind-safe palette
 
-## Milestone 9: Data handling and batch work ⏳
+## Milestone 9: Data handling and batch work ✅ (SPC import, pivot tables and image processing still open)
 - Import: HDF5, NetCDF, MATLAB .mat, SPC, JCAMP-DX, instrument ASCII themes; drag-and-drop folders
 - Batch processing: apply an analysis template to many files and collect results in a summary sheet
 - Data masking, filtering, row statistics, pivot/stack/unstack, conditional formatting

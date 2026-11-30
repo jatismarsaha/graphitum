@@ -12,7 +12,8 @@ import pandas as pd
 from .model import Workbook, is_num
 
 DELIMITERS = {"auto": "auto", "comma": ",", "tab": "\t", "semicolon": ";", "space / whitespace": None, "pipe": "|"}
-IMPORT_FILTER = "Data (*.csv *.tsv *.txt *.dat *.xlsx *.xls *.json);;All files (*)"
+IMPORT_FILTER = ("Data (*.csv *.tsv *.txt *.dat *.xlsx *.xls *.json *.mat *.nc *.cdf *.h5 *.hdf5 *.jdx *.dx);;"
+                 "All files (*)")
 EXPORT_FILTER = "CSV (*.csv);;Tab separated (*.tsv);;Text (*.txt);;Excel (*.xlsx);;JSON (*.json)"
 
 
@@ -66,6 +67,9 @@ def import_file(path, name=None, delimiter="auto", skip=0, header_rows="auto"):
     """Read a data file into a new Workbook. header_rows: 'auto' or 0-3."""
     name = name or os.path.splitext(os.path.basename(path))[0] or "Data"
     ext = os.path.splitext(path)[1].lower()
+    from . import io_formats
+    if ext in io_formats.EXTENSIONS:
+        return io_formats.to_workbook(io_formats.read(path), name)
     wb = Workbook(name, 0)
     if ext == ".json":
         df = pd.read_json(path)

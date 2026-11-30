@@ -56,6 +56,7 @@ class Column:
         self.formula_error = ""
         self.data = np.empty(0)
         self.text = {}
+        self.mask = set()  # row indices left out of analysis (the values are kept)
         if values is not None:
             self.values = values
 
@@ -111,7 +112,12 @@ class Column:
             self.data[i] = np.nan if v is None else v
 
     def numeric(self):
-        return self.data.copy()
+        """Values for analysis: masked rows read as NaN."""
+        d = self.data.copy()
+        if self.mask:
+            idx = [i for i in self.mask if i < len(d)]
+            d[idx] = np.nan
+        return d
 
     def label(self):
         t = self.long_name or self.name
@@ -124,7 +130,7 @@ class Column:
     def meta(self):
         return {"name": self.name, "role": self.role, "long_name": self.long_name, "units": self.units,
                 "comments": self.comments, "formula": self.formula,
-                "text": {str(k): v for k, v in self.text.items()}}
+                "text": {str(k): v for k, v in self.text.items()}, "mask": sorted(self.mask)}
 
     @classmethod
     def from_meta(cls, m, data):
@@ -132,6 +138,7 @@ class Column:
                 comments=m.get("comments", ""), formula=m.get("formula", ""))
         c.data = np.asarray(data, float).copy()
         c.text = {int(k): v for k, v in m.get("text", {}).items()}
+        c.mask = {int(i) for i in m.get("mask", [])}
         return c
 
 

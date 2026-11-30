@@ -25,7 +25,7 @@ from .graph_window import GraphView
 from .inspector import Inspector
 from .nlfit_dialog import FitDialog
 from .windows import MatrixView, NoteView
-from .worksheet import BookView, num_or_none
+from .worksheet import NM, BookView, num_or_none
 
 SAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples")
 
@@ -159,6 +159,7 @@ class MainWindow(QMainWindow):
         for name in sample_names():
             add(ms, name, lambda n=name: self.open_sample(n))
         add(m, "Export Worksheet...", self.export_sheet_dialog)
+        add(m, "Batch Process Files...", self.batch_dialog)
         add(m, "Export Graph...", self.export_dialog, "Ctrl+E", "export")
         add(m, "Copy Graph as Image", lambda: self.need(GraphView).copy_image(), "Ctrl+Shift+C")
         m.addSeparator()
@@ -292,6 +293,7 @@ class MainWindow(QMainWindow):
                             ("Photophysics: TRPL Lifetimes (bi-exponential)", self.recipe_trpl)]:
             add(mf_, label, slot)
         m.addSeparator()
+        add(m, "Graph Digitizer (data from an image)...", self.digitizer_dialog)
         add(m, "Tauc Plot (UV-Vis band gap)...", self.tauc_dialog)
         add(m, "Band Gap from Visible Range", self.tauc_gap)
         m.addSeparator()
@@ -313,7 +315,16 @@ class MainWindow(QMainWindow):
         add(m, "Add New Column", self.add_column)
         add(m, "Sort Worksheet by Column...", self.sort_dialog)
         add(m, "Clear Worksheet", self.clear_sheet)
+        m.addSeparator()
+        add(m, "Mask Selected Cells", lambda: self.mask_cells(True), "Ctrl+M")
+        add(m, "Unmask Selected Cells", lambda: self.mask_cells(False))
+        add(m, "Unmask All", self.unmask_all)
+        m.addSeparator()
+        add(m, "Row Statistics (selected columns)", self.row_statistics)
+        add(m, "Stack Columns (wide to long)", self.stack_columns)
+        add(m, "Unstack by Group Column (long to wide)", self.unstack_columns)
         add(m, "Export Worksheet...", self.export_sheet_dialog)
+        add(m, "Batch Process Files...", self.batch_dialog)
 
         m = mb.addMenu("&Help")
         add(m, "About Graphitum", self.about)
@@ -770,6 +781,74 @@ class MainWindow(QMainWindow):
         v.wb.add_column("Y")
         v.model_.refresh()
         self.props.refresh()
+
+    def row_statistics(self):
+        v, cols = self.chosen()
+        cols = [c for c in cols if c.role not in ("Label", "Disregard")]
+        if len(cols) < 2:
+            raise UserError("Select two or more numeric columns (for example replicate measurements).")
+        r = core.reshape.row_stats([c.numeric() for c in cols])
+        self.snapshot(v)
+        for key in ("Mean", "SD", "SE", "N"):
+            c = v.wb.add_column("yErr" if key in ("SD", "SE") else "Y")
+            c.values, c.long_name = r[key], f"Row {key}"
+        v.model_.refresh()
+        self.say(f"Row statistics of {len(cols)} columns added: Row Mean, Row SD (as yErr), Row SE, Row N.")
+
+    def stack_columns(self):
+        v, cols = self.chosen()
+        vals, groups = core.reshape.stack([c.numeric() for c in cols], [c.long_name or c.name for c in cols])
+        return self.results_book("Stacked", [("Group", "Label", groups), ("Value", "Y", vals.tolist())])
+
+    def unstack_columns(self):
+        v, cols = self.chosen()
+        if len(cols) != 2:
+            raise UserError("Select 2 columns: the values first, then the group column.")
+        vals, gcol = cols
+        out = core.reshape.unstack(vals.numeric(), [gcol.get(i) for i in range(len(vals))])
+        if not out:
+            raise UserError("No groups found: the second column should hold group names or numbers.")
+        return self.results_book("Unstacked", [(g, "Y", a.tolist()) for g, a in out.items()])
+
+    def batch_dialog(self):
+        from ..analysis import batch
+        paths = QFileDialog.getOpenFileNames(self, "Choose files to process", "", core.IMPORT_FILTER)[0]
+        if not paths:
+            return
+        r = ask(self, "Batch Process", [("analysis", "Analysis", batch.ANALYSES),
+                                        ("fit", "Fit function (for Curve fit)", list(fitting.FITS)),
+                                        ("x", "X column number", 1), ("y", "Y column number", 2)])
+        if r:
+            return self.run_batch(paths, r["analysis"], r["fit"], r["x"] - 1, r["y"] - 1)
+
+    def run_batch(self, paths, analysis, fit_name="Gauss", xcol=0, ycol=1):
+        from ..analysis import batch
+        names, rows = batch.run(paths, analysis, fit_name, xcol, ycol)
+        cols = [(n, "Label" if n in ("File", "Note") else "Y", [row.get(n) for row in rows]) for n in names]
+        failed = sum(1 for row in rows if row["Note"])
+        self.say(f"Batch {analysis}: {len(rows)} files, {len(rows) - failed} succeeded"
+                 + (f", {failed} failed (see the Note column)" if failed else ""))
+        return self.results_book("Batch", cols)
+
+    def mask_cells(self, on=True):
+        """Mask (or unmask) the selected data cells: values stay, analyses skip them."""
+        v = self.need(BookView)
+        cells = [(i.column(), i.row() - NM) for i in v.table.selectedIndexes() if i.row() >= NM]
+        if not cells:
+            raise UserError("Select the data cells to mask (not the Long Name / Units rows).")
+        self.snapshot(v)
+        for j, r in cells:
+            if j < len(v.wb.columns):
+                (v.wb.columns[j].mask.add if on else v.wb.columns[j].mask.discard)(r)
+        v.model_.refresh()
+        self.statusBar().showMessage(f"{'Masked' if on else 'Unmasked'} {len(cells)} cell(s)", 4000)
+
+    def unmask_all(self):
+        v = self.need(BookView)
+        self.snapshot(v)
+        for c in v.wb.columns:
+            c.mask.clear()
+        v.model_.refresh()
 
     def clear_column(self):
         v, cols = self.chosen()
@@ -1816,6 +1895,16 @@ class MainWindow(QMainWindow):
             self.say(f"TRPL: tau1 = {t1:.4g}, tau2 = {t2:.4g}, amplitude-weighted average lifetime "
                      f"= {avg:.4g} (same time unit as X)")
         return r
+
+    def digitizer_dialog(self, path=None):
+        from .digitizer import Digitizer
+        path = path or QFileDialog.getOpenFileName(self, "Picture of a graph", "",
+                                                   "Images (*.png *.jpg *.jpeg *.bmp *.tif *.tiff)")[0]
+        if not path:
+            return None
+        d = Digitizer(self, path)
+        d.show()
+        return d
 
     def stats_advisor(self):
         from .advisor import AdvisorDialog

@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QColor, QKeySequence
 from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QTabBar, QTableView, QVBoxLayout, QWidget
 
 from .. import core
@@ -48,6 +48,11 @@ class BookModel(QAbstractTableModel):
             return getattr(c, core.META_FIELDS[r]) if r < NM else fmt(c.get(r - NM))
         if role == Qt.BackgroundRole and r < NM:
             return QApplication.palette().alternateBase()
+        if r >= NM and (r - NM) in c.mask:
+            if role == Qt.ForegroundRole:
+                return QColor("#e41a1c")
+            if role == Qt.ToolTipRole:
+                return "Masked: kept, but left out of analyses and fits"
         if role == Qt.ForegroundRole and (r < NM or c.role == "Disregard"):
             return QApplication.palette().placeholderText()
         if role == Qt.ToolTipRole and r == NM - 1 and c.formula_error:
