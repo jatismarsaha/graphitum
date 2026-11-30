@@ -34,7 +34,7 @@ class StartPage(QScrollArea):
         body = QWidget()
         lay = QVBoxLayout(body)
         lay.setContentsMargins(40, 30, 40, 30)
-        title = QLabel("<h1>Welcome to Plotwise</h1><p>Free plotting, fitting and statistics for every field of research.</p>")
+        title = QLabel("<h1>Welcome to Graphitum</h1><p>Free plotting, fitting and statistics for every field of research.</p>")
         title.setWordWrap(True)
         lay.addWidget(title)
         grid = QGridLayout()
@@ -64,7 +64,7 @@ class StartPage(QScrollArea):
         elif action in ("sample_menu", "field_menu"):
             from PySide6.QtWidgets import QMenu
             menu = QMenu(self)
-            names = ([n for n in m.acts if n in __import__("plotwise.ui.main_window", fromlist=["x"]).sample_names()]
+            names = ([n for n in m.acts if n in __import__("graphitum.ui.main_window", fromlist=["x"]).sample_names()]
                      if action == "sample_menu"
                      else [n for n in m.acts if ":" in n and any(f in n for f in ("Solar", "Pharmacology", "Biochemistry",
                                                                                   "Chemistry", "Microbiology", "Materials:",

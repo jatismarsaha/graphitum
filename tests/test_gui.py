@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from plotwise.ui import main_window as pw
-from plotwise.ui.graph_window import GraphView
+from graphitum.ui import main_window as pw
+from graphitum.ui.graph_window import GraphView
 
 
 @pytest.fixture(scope="module")
@@ -31,7 +31,7 @@ def test_workflow(qapp, tmp_path):
     png = tmp_path / "g.png"
     g.fig.savefig(png)
     assert png.stat().st_size > 1000
-    proj = str(tmp_path / "p.plotwise")
+    proj = str(tmp_path / "p.graphitum")
     assert w.save_as(proj)
     w.dirty = False
     w.open_project(proj)

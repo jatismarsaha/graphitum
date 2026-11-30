@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from plotwise.ui import main_window as mw
+from graphitum.ui import main_window as mw
 
 
 @pytest.fixture

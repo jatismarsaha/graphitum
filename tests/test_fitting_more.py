@@ -1,7 +1,7 @@
 import numpy as np
 
-from plotwise.analysis import fitting
-from plotwise.analysis import fitting_more as fm
+from graphitum.analysis import fitting
+from graphitum.analysis import fitting_more as fm
 
 R = np.random.default_rng(8)
 X = np.linspace(0, 10, 150)

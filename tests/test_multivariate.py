@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from scipy import stats as ss
 
-from plotwise.analysis import multivariate as mv
+from graphitum.analysis import multivariate as mv
 
 R = np.random.default_rng(11)
 A, B, C = R.normal(0, 1, 40), R.normal(1, 1, 40), R.normal(2, 1, 40)

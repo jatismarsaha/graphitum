@@ -7,7 +7,7 @@ import os, sys
 import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
-from plotwise.ui import main_window as mw
+from graphitum.ui import main_window as mw
 
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)

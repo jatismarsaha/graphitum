@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "plotwise"
+name = "graphitum"
 version = "0.3.0"
 description = "Free, open-source data plotting and curve fitting for scientists, made for macOS"
 readme = "README.md"
@@ -16,10 +16,10 @@ dependencies = ["PySide6>=6.6", "matplotlib>=3.10", "numpy>=1.26", "scipy>=1.11"
 test = ["pytest>=8"]
 
 [project.gui-scripts]
-plotwise = "plotwise.ui.main_window:main"
+graphitum = "graphitum.ui.main_window:main"
 
 [tool.setuptools.packages.find]
-include = ["plotwise*"]
+include = ["graphitum*"]
 
 [tool.setuptools.package-data]
-plotwise = ["samples/*.csv"]
+graphitum = ["samples/*.csv"]

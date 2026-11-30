@@ -1,4 +1,4 @@
-# Plotwise roadmap
+# Graphitum roadmap
 
 Goal: a complete, free scientific graphing and analysis app for macOS, covering the full workflow that
 commercial desktop packages offer. Each milestone ships only after its tests pass on real Apple Silicon

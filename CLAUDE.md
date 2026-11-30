@@ -1,4 +1,4 @@
-# Working on Plotwise
+# Working on Graphitum
 
 Read `ARCHITECTURE.md` first. These rules keep every session consistent.
 
@@ -23,8 +23,8 @@ Read `ARCHITECTURE.md` first. These rules keep every session consistent.
 - New analysis code needs a test that recovers known parameters from synthetic data.
 - New UI flows get a smoke test in `tests/test_gui.py` or `tests/test_stress.py`. Monkeypatch
   `QMessageBox` so tests never block on a dialog.
-- `PLOTWISE_STRESS_ROUNDS` sets the length of the soak loop (default 30).
+- `GRAPHITUM_STRESS_ROUNDS` sets the length of the soak loop (default 30).
 
 ## Release
-- Pushing a tag `vX.Y.Z` makes CI build `Plotwise-apple-silicon.dmg` and
-  `Plotwise-intel.dmg` and attach them to a GitHub release.
+- Pushing a tag `vX.Y.Z` makes CI build `Graphitum-apple-silicon.dmg` and
+  `Graphitum-intel.dmg` and attach them to a GitHub release.

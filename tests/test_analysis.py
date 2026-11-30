@@ -2,9 +2,9 @@ import numpy as np
 import pytest
 from matplotlib.figure import Figure
 
-from plotwise import core
-from plotwise import plotting as graphs
-from plotwise.analysis import fitting, optics, peaks, signal, stats
+from graphitum import core
+from graphitum import plotting as graphs
+from graphitum.analysis import fitting, optics, peaks, signal, stats
 
 
 class _NS:  # one name for the analysis functions the tests below use
@@ -290,13 +290,13 @@ def test_y_axis_break_splits_the_range():
     assert len(fig.axes) == 1
 
 
-@pytest.mark.parametrize("name", sorted(__import__("plotwise.analysis.fitlib", fromlist=["LIB"]).LIB))
+@pytest.mark.parametrize("name", sorted(__import__("graphitum.analysis.fitlib", fromlist=["LIB"]).LIB))
 def test_library_model_recovers_its_example(name):
-    from plotwise.analysis.fitlib import LIB
+    from graphitum.analysis.fitlib import LIB
     cat, f, names, g, form, ex, xr = LIB[name]
     x = np.geomspace(*xr, 300) if name == "DebyeRelax" else np.linspace(*xr, 300)
     y = f(x, *ex)
     y = y + np.random.default_rng(abs(hash(name)) % 2 ** 32).normal(0, 1e-3 * np.ptp(y), x.size)
     r = fitting.fit(name, x, y)
     assert r["R2"] > 0.995, (name, r["values"])
-    assert len(ex) == len(names) and cat in __import__("plotwise.analysis.fitlib", fromlist=["CATEGORIES"]).CATEGORIES
+    assert len(ex) == len(names) and cat in __import__("graphitum.analysis.fitlib", fromlist=["CATEGORIES"]).CATEGORIES

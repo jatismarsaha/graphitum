@@ -9,12 +9,12 @@ import pytest
 from matplotlib.figure import Figure
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from plotwise.ui import main_window as pw
-from plotwise.ui.graph_window import GraphView
-from plotwise import core, plotting
-from plotwise.analysis import fitting
+from graphitum.ui import main_window as pw
+from graphitum.ui.graph_window import GraphView
+from graphitum import core, plotting
+from graphitum.analysis import fitting
 
-ROUNDS = int(os.environ.get("PLOTWISE_STRESS_ROUNDS", "30"))
+ROUNDS = int(os.environ.get("GRAPHITUM_STRESS_ROUNDS", "30"))
 
 
 @pytest.fixture(scope="module")
@@ -48,7 +48,7 @@ def test_large_dataset(win, tmp_path):
     assert len(g.spec["plots"]) == 2
     r = win.do_fit(g, 0, "Polynomial", 3)
     assert r is not None
-    proj = str(tmp_path / "big.plotwise")
+    proj = str(tmp_path / "big.graphitum")
     assert win.save_as(proj)
     books = core.load_project(proj)["books"]
     assert books[1].nrows() == n
@@ -103,7 +103,7 @@ def test_delete_column_and_book_under_live_graph(win):
 def test_repeated_workflow_stability(win, tmp_path):
     """Many plot / fit / save / reopen cycles: no crash, no runaway growth."""
     rng = np.random.default_rng(1)
-    proj = str(tmp_path / "loop.plotwise")
+    proj = str(tmp_path / "loop.graphitum")
     for k in range(ROUNDS):
         v = win.new_book()
         x = np.linspace(-5, 5, 300)
@@ -125,7 +125,7 @@ def test_repeated_workflow_stability(win, tmp_path):
 
 
 def test_corrupt_project_is_refused(win, tmp_path):
-    bad = tmp_path / "bad.plotwise"
+    bad = tmp_path / "bad.graphitum"
     bad.write_text("{not json")
     win.dirty = False
     win.open_project(str(bad))
@@ -134,9 +134,9 @@ def test_corrupt_project_is_refused(win, tmp_path):
 
 
 def test_save_is_atomic(tmp_path, monkeypatch):
-    from plotwise.core import project
+    from graphitum.core import project
     wb = core.Workbook("B", 2)
-    path = str(tmp_path / "p.plotwise")
+    path = str(tmp_path / "p.graphitum")
     wb.columns[0].values = [math.inf, -math.inf, math.nan]
     core.save_project(path, [wb], [])  # inf must not make a project unsavable
     assert core.load_project(path)["books"][0].columns[0].numeric()[:2].tolist() == [math.inf, -math.inf]
@@ -149,7 +149,7 @@ def test_save_is_atomic(tmp_path, monkeypatch):
 
 def test_every_new_window_and_command(win, tmp_path, monkeypatch):
     """Sheets, F(x), matrices, notes, layouts, inset, reader, undo/redo, exports, imports."""
-    from plotwise.ui import main_window as mw
+    from graphitum.ui import main_window as mw
     v = win.views[0]
     x = np.linspace(0, 10, 200)
     v.paste("\n".join(f"{a}\t{np.sin(a) + 2}" for a in x))
@@ -202,7 +202,7 @@ def test_every_new_window_and_command(win, tmp_path, monkeypatch):
     win.activate(v.name)
     core.export_sheet(v.wb.sheet, str(tmp_path / "s.xlsx"))
     assert win.import_file(str(tmp_path / "s.xlsx"), delimiter="auto").wb.nrows() == 200
-    proj = str(tmp_path / "all.plotwise")
+    proj = str(tmp_path / "all.graphitum")
     assert win.save_as(proj)
     win.dirty = False
     win.open_project(proj)
@@ -213,7 +213,7 @@ def test_every_new_window_and_command(win, tmp_path, monkeypatch):
 
 def test_milestone6_statistics_and_plots(win, monkeypatch):
     """Every Milestone 6 menu command runs on real data without an error dialog."""
-    from plotwise.ui import main_window as mw
+    from graphitum.ui import main_window as mw
     rng = np.random.default_rng(4)
     v = win.views[0]
     v.paste("\n".join("\t".join(f"{x:.5g}" for x in row) for row in rng.normal([5, 6, 7, 5.5], 1, (30, 4))))
@@ -279,7 +279,7 @@ def test_drag_legend_and_text_are_saved(win):
 
 def test_click_curve_extract_and_merge(win, monkeypatch):
     from types import SimpleNamespace
-    from plotwise.ui import main_window as mw
+    from graphitum.ui import main_window as mw
     v = win.views[0]
     v.paste("1\t2\t5\n2\t4\t6\n3\t9\t7")
     v.selectAll()

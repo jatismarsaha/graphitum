@@ -1,10 +1,10 @@
-"""Generate the synthetic sample datasets shipped in plotwise/samples (run once; output is committed).
+"""Generate the synthetic sample datasets shipped in graphitum/samples (run once; output is committed).
 Every file is made-up data with a known answer, labelled in its header row."""
 import os
 
 import numpy as np
 
-OUT = os.path.join(os.path.dirname(__file__), "..", "plotwise", "samples")
+OUT = os.path.join(os.path.dirname(__file__), "..", "graphitum", "samples")
 R = np.random.default_rng(2026)
 
 

@@ -10,7 +10,7 @@ import numpy as np
 
 from .model import Column, Matrix, Note, Sheet, Workbook
 
-FORMAT = "plotwise-project"
+FORMAT = "graphitum-project"
 VERSION = 2
 
 
@@ -58,8 +58,8 @@ def load_project(path):
         with open(path, encoding="utf-8") as fh:
             man = json.load(fh)
         arrays = None
-    if man.get("format") != FORMAT:
-        raise ValueError(f"{os.path.basename(path)} is not a Plotwise project")
+    if man.get("format") not in (FORMAT, "plotwise-project"):  # the app's earlier name
+        raise ValueError(f"{os.path.basename(path)} is not a Graphitum project")
     books = []
     for bm in man["workbooks"]:
         wb = Workbook(bm["name"], 0)

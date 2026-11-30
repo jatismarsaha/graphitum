@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use Graphitum in your research, please cite it."
+title: "Graphitum: free, open-source scientific graphing, curve fitting and statistics"
+type: software
+authors:
+  - name: "Graphitum contributors"
+license: MIT
+repository-code: "https://github.com/jatismarsaha/graphitum"
+url: "https://jatismarsaha.github.io/graphitum/"
+keywords: [scientific graphing, curve fitting, data analysis, statistics, plotting, macOS, open source]

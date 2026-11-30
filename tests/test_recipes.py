@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from plotwise.analysis import recipes as rc
+from graphitum.analysis import recipes as rc
 
 R = np.random.default_rng(12)
 

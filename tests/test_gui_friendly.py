@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from plotwise.ui import main_window as mw
+from graphitum.ui import main_window as mw
 
 
 @pytest.fixture
@@ -67,7 +67,7 @@ def test_plain_language_advisor_and_journal_export(win, tmp_path, monkeypatch):
     log = win.log.toPlainText()
     assert "In words: Yes, at least one group mean differs" in log and "Pairs that differ" in log
     d = win.stats_advisor.__func__  # the dialog itself is exercised below without exec()
-    from plotwise.ui.advisor import AdvisorDialog
+    from graphitum.ui.advisor import AdvisorDialog
     dlg = AdvisorDialog(win)
     dlg.groups.setValue(3)
     assert dlg.recommendation()[0] == "One-way ANOVA with Tukey post-hoc"

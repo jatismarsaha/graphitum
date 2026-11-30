@@ -1,6 +1,6 @@
-# Plotwise architecture
+# Graphitum architecture
 
-Plotwise is a desktop app for scientific graphing and data analysis: workbooks, graphs,
+Graphitum is a desktop app for scientific graphing and data analysis: workbooks, graphs,
 curve fitting, peak analysis and statistics. It is written in Python with Qt (PySide6) and
 Matplotlib, and it is built for macOS first. It also runs on Windows and Linux.
 
@@ -10,12 +10,12 @@ from any commercial product.
 ## Layers
 
 ```
-plotwise/
+graphitum/
   core/        data model and files: no Qt, no Matplotlib
     model.py     Column, Sheet, Workbook, Matrix, Note; column roles
     formula.py   safe column formulas (F(x) row, Set Column Values)
     io.py        import/export: CSV, TSV, TXT, Excel, JSON (pandas)
-    project.py   .plotwise project files: JSON manifest + compressed numpy arrays, atomic save
+    project.py   .graphitum project files: JSON manifest + compressed numpy arrays, atomic save
     undo.py      undo/redo stack of state snapshots
   analysis/    numerics: numpy, scipy, lmfit, statsmodels only
     fitting.py   built-in models, polynomial, custom formulas, fixed/limits, bands, AIC/BIC
@@ -56,7 +56,7 @@ its data live, and a saved project needs nothing besides the spec. Curves comput
 
 ## Project files
 
-A `.plotwise` file is a zip holding `project.json` (sheets, metadata, graph specs, notes) and
+A `.graphitum` file is a zip holding `project.json` (sheets, metadata, graph specs, notes) and
 `arrays.npz` (compressed column data). Saves go to a temporary file first and are then
 renamed into place, so a failed save never damages the previous file. Older single-JSON
 projects still open.

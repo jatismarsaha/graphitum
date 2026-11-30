@@ -1,0 +1,26 @@
+name: Bug report
+description: Something gave a wrong result, crashed or did not work as expected.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Import ...  2. Select column B  3. Analysis > Fitting > ..."
+  - type: input
+    id: version
+    attributes:
+      label: Graphitum version and system
+      placeholder: "0.4.0 on macOS 15 (Apple Silicon) / Windows 11"
+  - type: textarea
+    id: data
+    attributes:
+      label: Data or screenshot (optional)
+      description: Attach a small file that shows the problem. Only share data you are allowed to share.

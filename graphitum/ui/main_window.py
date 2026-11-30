@@ -36,7 +36,7 @@ def sample_names():
         return []
 
 
-TEMPLATE_DIR = os.path.join(os.path.expanduser("~"), ".plotwise", "templates")
+TEMPLATE_DIR = os.path.join(os.path.expanduser("~"), ".graphitum", "templates")
 FOLDERS = {"Workbook": "Workbooks", "Graph": "Graphs", "Matrix": "Matrices", "Layout": "Layouts", "Notes": "Notes"}
 FOLDER_ICONS = {"Workbook": "book", "Graph": "line", "Matrix": "contour", "Layout": "layout", "Notes": "note"}
 
@@ -315,7 +315,7 @@ class MainWindow(QMainWindow):
         add(m, "Export Worksheet...", self.export_sheet_dialog)
 
         m = mb.addMenu("&Help")
-        add(m, "About Plotwise", self.about)
+        add(m, "About Graphitum", self.about)
 
         tb = QToolBar("Main")
         tb.setObjectName("Main")
@@ -354,15 +354,15 @@ class MainWindow(QMainWindow):
         try:
             return slot()
         except UserError as ex:
-            QMessageBox.information(self, "Plotwise", str(ex))
+            QMessageBox.information(self, "Graphitum", str(ex))
         except Exception as ex:
             traceback.print_exc()
-            QMessageBox.critical(self, "Plotwise", f"{type(ex).__name__}: {ex}")
+            QMessageBox.critical(self, "Graphitum", f"{type(ex).__name__}: {ex}")
 
     # ---------------------------------------------------------- window bookkeeping
     def _title(self):
         name = os.path.basename(self.path) if self.path else "Untitled"
-        self.setWindowTitle(f"{name}{' •' if self.dirty else ''} — Plotwise")
+        self.setWindowTitle(f"{name}{' •' if self.dirty else ''} — Graphitum")
 
     def touch(self):
         self.dirty = True
@@ -423,7 +423,7 @@ class MainWindow(QMainWindow):
             self.views.remove(view)
             return True
         if not self.quiet:
-            q = QMessageBox.question(self, "Plotwise", f"Delete {view.name} from the project?")
+            q = QMessageBox.question(self, "Graphitum", f"Delete {view.name} from the project?")
             if q != QMessageBox.Yes:
                 return False
         self.views.remove(view)
@@ -606,7 +606,7 @@ class MainWindow(QMainWindow):
     def ok_to_discard(self):
         if not self.dirty:
             return True
-        q = QMessageBox.question(self, "Plotwise", "Save changes to the current project?",
+        q = QMessageBox.question(self, "Graphitum", "Save changes to the current project?",
                                  QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
         return q == QMessageBox.Discard or (q == QMessageBox.Save and self.save())
 
@@ -629,7 +629,7 @@ class MainWindow(QMainWindow):
     def open_project(self, path=None):
         if not self.ok_to_discard():
             return
-        path = path or QFileDialog.getOpenFileName(self, "Open Project", "", "Plotwise project (*.plotwise)")[0]
+        path = path or QFileDialog.getOpenFileName(self, "Open Project", "", "Graphitum project (*.graphitum *.plotwise)")[0]
         if not path:
             return
         try:
@@ -656,11 +656,11 @@ class MainWindow(QMainWindow):
         return self.save_as(self.path) if self.path else self.save_as()
 
     def save_as(self, path=None):
-        path = path or QFileDialog.getSaveFileName(self, "Save Project", "", "Plotwise project (*.plotwise)")[0]
+        path = path or QFileDialog.getSaveFileName(self, "Save Project", "", "Graphitum project (*.graphitum)")[0]
         if not path:
             return False
-        if not path.endswith(".plotwise"):
-            path += ".plotwise"
+        if not path.endswith(".graphitum"):
+            path += ".graphitum"
         of = lambda cls: [v for v in self.views if isinstance(v, cls)]
         try:
             core.save_project(path, [v.wb for v in of(BookView)], [v.spec for v in of(GraphView)],
@@ -688,7 +688,7 @@ class MainWindow(QMainWindow):
     def dropEvent(self, e):
         for u in e.mimeData().urls():
             p = u.toLocalFile()
-            if p.endswith(".plotwise"):
+            if p.endswith((".graphitum", ".plotwise")):
                 self.open_project(p)
             elif p:
                 self.import_file(p)
@@ -1823,8 +1823,8 @@ class MainWindow(QMainWindow):
         return d
 
     def about(self):
-        QMessageBox.about(self, "About Plotwise",
-                          f"<h3>Plotwise {__version__}</h3><p>Free, open-source data plotting, curve fitting "
+        QMessageBox.about(self, "About Graphitum",
+                          f"<h3>Graphitum {__version__}</h3><p>Free, open-source data plotting, curve fitting "
                           "and analysis for scientists.</p><p>MIT licence. Independent project, not affiliated "
                           "with any commercial software vendor.</p>")
 
@@ -1833,18 +1833,18 @@ def _excepthook(kind, value, tb):
     # Last line of defence: show the error instead of letting Qt abort the app.
     traceback.print_exception(kind, value, tb)
     if QApplication.instance():
-        QMessageBox.critical(None, "Plotwise", f"{kind.__name__}: {value}")
+        QMessageBox.critical(None, "Graphitum", f"{kind.__name__}: {value}")
 
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("Plotwise")
-    app.setOrganizationName("Plotwise")
+    app.setApplicationName("Graphitum")
+    app.setOrganizationName("Graphitum")
     sys.excepthook = _excepthook
     w = MainWindow()
     w.show()
     for a in sys.argv[1:]:
-        if a.endswith(".plotwise"):
+        if a.endswith((".graphitum", ".plotwise")):
             w.open_project(a)
         elif os.path.exists(a):
             w.import_file(a)
