@@ -31,6 +31,11 @@ FOLDERS = {"Workbook": "Workbooks", "Graph": "Graphs", "Matrix": "Matrices", "La
 FOLDER_ICONS = {"Workbook": "book", "Graph": "line", "Matrix": "contour", "Layout": "layout", "Notes": "note"}
 
 
+def pfmt(p):
+    """'= 0.0123' or '< 1e-15': a p-value below double precision is not zero."""
+    return f"< 1e-15" if p < 1e-15 else f"= {p:.4g}"
+
+
 class UserError(Exception):
     """A problem the user can fix; shown as a plain message."""
 
@@ -348,6 +353,8 @@ class MainWindow(QMainWindow):
 
     def book_changed(self, wb):
         self.touch()
+        if isinstance(self.props.view, BookView) and self.props.view.wb is wb:
+            self.statusBar().showMessage(f"{wb.name}: {len(wb.columns)} columns, {wb.nrows()} rows")
         self.refresh_graphs(wb.name)
 
     def matrix_changed(self, m):
@@ -672,6 +679,10 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------- plotting
     def plot_specs(self, v, cols, kind, double_y=False):
+        if kind in ("box", "violin", "histogram"):  # distributions: every selected numeric column is a group
+            ys = [c for c in cols if c.role not in ("Label", "Disregard", "yErr", "xErr")] or                  [c for c in v.wb.columns if c.role == "Y"]
+            return [{"book": v.wb.name, "sheet": v.wb.sheet.name, "y": y.name, "x": None, "kind": kind}
+                    for y in ys]
         ys = [c for c in cols if c.role == "Y"] or [c for c in v.wb.columns if c.role == "Y"]
         sel_x = next((c for c in cols if c.role == "X"), None)
         z = next((c for c in cols if c.role == "Z"), None) or next((c for c in v.wb.columns if c.role == "Z"), None)
@@ -1085,7 +1096,7 @@ class MainWindow(QMainWindow):
         v, cols = self._stat_cols()
         for c in cols:
             r = stats.normality(c.numeric())
-            self.say(f"Shapiro-Wilk {v.wb.name} {c.label()}: W = {r['W']:.5f}, p = {r['p']:.4g} → "
+            self.say(f"Shapiro-Wilk {v.wb.name} {c.label()}: W = {r['W']:.5f}, p {pfmt(r['p'])} → "
                      f"{'consistent with normal' if r['normal (p > 0.05)'] else 'not normal'} at α = 0.05")
 
     def stats_frequency(self):
@@ -1115,7 +1126,7 @@ class MainWindow(QMainWindow):
         if r:
             for c in cols:
                 t = stats.ttest_one(c.numeric(), num_or_none(r["mu"]) or 0.0)
-                self.say(f"One-sample t-test {c.label()} vs μ = {r['mu']}: t = {t['t']:.5g}, p = {t['p']:.4g}")
+                self.say(f"One-sample t-test {c.label()} vs μ = {r['mu']}: t = {t['t']:.5g}, p {pfmt(t['p'])}")
 
     def stats_t2(self):
         v, cols = self._stat_cols(2)
@@ -1123,18 +1134,18 @@ class MainWindow(QMainWindow):
         if r is not None:
             t = stats.ttest_two(cols[0].numeric(), cols[1].numeric(), r["eq"])
             self.say(f"{'Student' if r['eq'] else 'Welch'} t-test {cols[0].label()} vs {cols[1].label()}: "
-                     f"t = {t['t']:.5g}, p = {t['p']:.4g}")
+                     f"t = {t['t']:.5g}, p {pfmt(t['p'])}")
 
     def stats_paired(self):
         v, cols = self._stat_cols(2)
         t = stats.ttest_paired(cols[0].numeric(), cols[1].numeric())
-        self.say(f"Paired t-test {cols[0].label()} vs {cols[1].label()}: t = {t['t']:.5g}, p = {t['p']:.4g}")
+        self.say(f"Paired t-test {cols[0].label()} vs {cols[1].label()}: t = {t['t']:.5g}, p {pfmt(t['p'])}")
 
     def stats_anova(self):
         v, cols = self._stat_cols(2)
         r = stats.anova_oneway([c.numeric() for c in cols])
-        lines = [f"One-way ANOVA ({len(cols)} groups): F = {r['F']:.5g}, p = {r['p']:.4g}", "  Tukey HSD:"]
-        lines += [f"    {cols[i].label()} vs {cols[j].label()}: diff = {d:.5g}, p = {p:.4g}"
+        lines = [f"One-way ANOVA ({len(cols)} groups): F = {r['F']:.5g}, p {pfmt(r['p'])}", "  Tukey HSD:"]
+        lines += [f"    {cols[i].label()} vs {cols[j].label()}: diff = {d:.5g}, p {pfmt(p)}"
                   for i, j, d, p in r["tukey"]]
         self.say("\n".join(lines))
 
@@ -1151,7 +1162,7 @@ class MainWindow(QMainWindow):
         rows = stats.anova_twoway(cols[0].data, fa, fb, r["inter"])
         self.say(f"Two-way ANOVA of {cols[0].label()} by {cols[1].label()} and {cols[2].label()}\n" + "\n".join(
             f"  {row['source']:<9} df = {row['df']:.0f}  SS = {row['SS']:.5g}" +
-            ("" if math.isnan(row["F"]) else f"  F = {row['F']:.5g}  p = {row['p']:.4g}") for row in rows))
+            ("" if math.isnan(row["F"]) else f"  F = {row['F']:.5g}  p {pfmt(row['p'])}") for row in rows))
 
     def stats_corr(self):
         v, cols = self._stat_cols(2)

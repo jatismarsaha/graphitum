@@ -97,7 +97,7 @@ class LayoutView(QWidget):
         return {v.name: v.spec for v in self.main.views if v.kind == "Graph"}
 
     def render(self):
-        self.fig.set_size_inches(self.page["width"], self.page["height"])
+        # on screen the page fits the window; export uses the page's real size in inches
         plotting.render_page(self.fig, self.page, self.specs(), self.main.books, self.main.matrices)
         self.canvas.draw_idle()
 

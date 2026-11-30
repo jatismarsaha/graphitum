@@ -221,6 +221,16 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
     return yc
 
 
+def _ycols(plots, books):
+    out = []
+    for p in plots:
+        try:
+            out.append(column(books, p, "y"))
+        except KeyError:
+            pass
+    return out
+
+
 def render_graph(fig, g, books, matrices=None):
     """Draw a graph spec. A bad plot is reported on the canvas, never fatal."""
     with matplotlib.rc_context({"font.family": g.get("font_family", "DejaVu Sans")}):
@@ -285,6 +295,12 @@ def _render(fig, g, books, matrices):
                         titles.setdefault(key, column(books, p, key).label())
                     except KeyError:
                         pass
+    if kinds and kinds <= {"box", "violin"}:  # groups on x, values on y
+        units = {c.units for c in _ycols(plots, books)}
+        titles = {"x": " ", "y": f"Value ({units.pop()})" if len(units) == 1 and "" not in units else "Value"}
+    elif kinds == {"histogram"}:
+        cols = _ycols(plots, books)
+        titles = {"x": cols[0].label() if len(cols) == 1 else "Value", "y": "Count"}
     if "pie" not in kinds and not polar:
         _apply_axis(axes[-1], g.get("x", {}), "x", titles.get("x", "X"), fs)
         if layout != "stack":

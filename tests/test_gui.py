@@ -61,3 +61,15 @@ def test_paste_on_header_rows_never_eats_data(qapp):
     for x in (w, w2):
         x.dirty = False
         x.close()
+
+
+def test_box_plot_uses_every_selected_column(qapp):
+    w = pw.MainWindow()
+    v = w.views[0]
+    v.paste("1\t2\t3\n2\t3\t4\n3\t4\t5")
+    v.selectAll()
+    g = w.plot("box")
+    assert [p["y"] for p in g.spec["plots"]] == ["A", "B", "C"]
+    assert pw.pfmt(0.0) == "< 1e-15" and pw.pfmt(0.03) == "= 0.03"
+    w.dirty = False
+    w.close()

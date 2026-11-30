@@ -27,7 +27,8 @@ def render_page(fig, page, specs, books, matrices=None):
         if spec is None:
             sf.text(0.5, 0.5, f"{name} was deleted", ha="center", color="#c00000")
             continue
-        render_graph(sf, spec, books, matrices)
+        # panels are small: scale the text down so labels and legends keep clear of the data
+        render_graph(sf, dict(spec, font=min(float(spec.get("font", 11)), 7.5)), books, matrices)
         # fixed margins per panel: matplotlib's constrained layout divides by zero on gap-free panels
         sf.subplots_adjust(left=0.17, right=0.95, bottom=0.16, top=0.9)
         if page.get("labels", True):

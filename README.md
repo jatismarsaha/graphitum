@@ -6,6 +6,18 @@ Many labs depend on expensive, Windows-only plotting software. Plotwise gives Ma
 everyday workflow for free: put data in a workbook, plot it, fit it, analyse it, and export a figure
 ready for a paper.
 
+![Plotwise: Gauss fit with confidence and prediction bands and a residuals panel](docs/screenshots/fit.png)
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Multiple peak fit](docs/screenshots/peaks.png) **Multiple-peak fit** with Voigt peaks: centre, height, FWHM and area of every peak | ![Workbook](docs/screenshots/workbook.png) **Workbooks** with Long Name, Units, a live F(x) formula row and column roles |
+| ![Contour](docs/screenshots/contour.png) **Contour and heatmap** from a matrix or from XYZ columns | ![3D surface](docs/screenshots/surface.png) **3D surface** and 3D scatter |
+| ![Statistics](docs/screenshots/stats.png) **Statistics**: box plots, ANOVA with Tukey, t-tests and more | ![Layout](docs/screenshots/layout.png) **Layout Composer**: several graphs on one page, labelled (a), (b), (c) |
+
+The screenshots use synthetic sample data.
+
 ## What it does
 
 **Workbooks**
@@ -52,16 +64,52 @@ ready for a paper.
 - Undo and redo for every edit. Old steps are dropped when memory runs short.
 - A Python console with your data loaded, drag-and-drop import, and light and dark themes that follow macOS.
 
-## Install on a Mac
+## Install on a Mac: step by step
 
-1. Download `Plotwise-apple-silicon.dmg` (M1-M4) or `Plotwise-intel.dmg` from the [Releases](../../releases) page.
-2. Open it and drag **Plotwise** into **Applications**.
-3. The app is not yet signed by Apple. The first time, **right-click it and choose Open**, then click Open
-   again. Or run `xattr -cr /Applications/Plotwise.app` in Terminal.
+You do not need Python or any other software. Plotwise works on macOS 12 (Monterey) and later.
 
-To build it yourself on a Mac, run `./build_macos.sh`.
+**1. Download the right file.** Go to the [Releases](../../releases/latest) page and download one of these:
+- `Plotwise-apple-silicon.dmg` if your Mac has an M1, M2, M3 or M4 chip
+- `Plotwise-intel.dmg` if your Mac has an Intel processor
+
+Not sure which you have? Click the Apple menu  → **About This Mac**. The line called **Chip** or
+**Processor** tells you.
+
+**2. Install it.** Double-click the downloaded `.dmg` file. In the window that opens, drag the
+**Plotwise** icon onto the **Applications** folder. Then eject the disk image (the ⏏ button in Finder's sidebar).
+
+**3. Open it the first time.** Plotwise is free and is not yet signed with a paid Apple developer certificate,
+so macOS will warn you the first time you open it. This happens only once.
+- **macOS 15 Sequoia and later:** double-click Plotwise in Applications. When the warning appears, click
+  **Done**. Open **System Settings → Privacy & Security**, scroll down to the message about Plotwise,
+  click **Open Anyway**, and confirm with your password.
+- **macOS 14 Sonoma and earlier:** right-click (or Control-click) Plotwise in Applications, choose **Open**,
+  then click **Open** in the dialog.
+- **Or use Terminal (any macOS version):** run `xattr -cr /Applications/Plotwise.app`, then open
+  Plotwise normally.
+
+**4. Start working.**
+1. Paste data from Excel into the workbook, or use **File → Import Data** (CSV, TXT, DAT, Excel or JSON).
+   You can also drag a file onto the window.
+2. Click a column header and use the **Column** menu to mark columns as X, Y or Y error.
+3. Select the Y columns and pick a plot type from the **Plot** menu or the toolbar.
+4. Fit with **Analysis → Fitting → Nonlinear Curve Fit** (⌘Y). Results appear in the Results Log and in a
+   new workbook.
+5. Change the graph's look in the **Properties** panel on the right, or double-click the graph.
+6. Save the figure with **File → Export Graph** (⌘E): PNG or TIFF at 300 or 600 dpi, or SVG, PDF or EPS.
+7. Save everything (data, graphs, fits, notes) with **File → Save Project** (⌘S).
+
+**Updating:** download the newest `.dmg` and drag it into Applications again, choosing **Replace**.
+Your projects and templates are kept.
+
+**Uninstalling:** drag Plotwise from Applications to the Bin. Templates live in `~/.plotwise`.
+
+**Build it yourself on a Mac:** clone this repository and run `./build_macos.sh`. It runs the tests and
+creates `Plotwise.app` and a `.dmg`.
 
 ## Run from source (macOS, Windows, Linux)
+
+Needs Python 3.10 or later.
 
 ```bash
 pip install .
