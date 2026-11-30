@@ -4,8 +4,15 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore: ["docs/**", "**.md", "CITATION.cff", ".github/ISSUE_TEMPLATE/**"]
   pull_request:
+    paths-ignore: ["docs/**", "**.md", "CITATION.cff", ".github/ISSUE_TEMPLATE/**"]
   workflow_dispatch:
+
+# a newer push cancels the older run, so stale runs never pile up
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -21,6 +28,7 @@ jobs:
           - runner: macos-15-intel  # Intel Macs
             arch: intel
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40   # hard cap: a hung test can never burn hours
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,9 +37,10 @@ jobs:
       - name: Install
         run: pip install ".[test]" pyinstaller
       - name: Test
+        timeout-minutes: 20
         env:
           QT_QPA_PLATFORM: offscreen
-        run: pytest -q
+        run: pytest -q -o faulthandler_timeout=300   # prints where a test is stuck
       - name: Real-window check (drives the app on this Mac and saves screenshots)
         run: python tools/screenshots.py mac-screenshots
       - uses: actions/upload-artifact@v4
@@ -58,6 +67,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -66,9 +76,10 @@ jobs:
       - name: Install
         run: pip install ".[test]" pyinstaller
       - name: Test
+        timeout-minutes: 20
         env:
           QT_QPA_PLATFORM: offscreen
-        run: pytest -q
+        run: pytest -q -o faulthandler_timeout=300   # prints where a test is stuck
       - name: Real-window check (drives the app and saves screenshots)
         run: python tools/screenshots.py windows-screenshots
       - uses: actions/upload-artifact@v4
