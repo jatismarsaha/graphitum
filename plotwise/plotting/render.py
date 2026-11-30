@@ -162,10 +162,11 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
     if kind == "band":
         ax.fill_between(x, p["ylo"], p["yhi"], color=color, alpha=0.18, linewidth=0, label=label)
     elif kind in ("line", "scatter", "line+symbol", "fit"):
-        ax.plot(x, y, linestyle="" if kind == "scatter" else ls,
+        ln, = ax.plot(x, y, linestyle="" if kind == "scatter" else ls,
                 marker="" if kind in ("line", "fit") else marker, color=color, markersize=ms,
                 linewidth=lw, alpha=alpha, label=label, drawstyle="steps-post" if p.get("step") else "default",
                 markerfacecolor="none" if p.get("hollow") else color)
+        ln._pw_plot = k
         xe = _extra(p, books, "xerr", n)
         if e is not None or xe is not None:
             ax.errorbar(x, y, yerr=e, xerr=xe, fmt="none", ecolor=color, capsize=3, elinewidth=1)
@@ -349,6 +350,34 @@ def _ycols(plots, books):
     return out
 
 
+def _valid_break(b):
+    try:
+        lo, hi = (float(v) for v in b)
+        return lo < hi
+    except (TypeError, ValueError):
+        return False
+
+
+def _finish_break(axes, brk, ytitle, fs):
+    """Y-axis break: the upper panel shows values above the gap, the lower one values below it."""
+    top, bot = axes
+    lo, hi = (float(v) for v in brk)
+    tmin, tmax = top.get_ylim()
+    top.set_ylim(hi, max(tmax, hi + 1e-12 + abs(hi) * 1e-9))
+    bot.set_ylim(min(tmin, lo - 1e-12 - abs(lo) * 1e-9), lo)
+    top.spines["bottom"].set_visible(False)
+    bot.spines["top"].set_visible(False)
+    top.tick_params(bottom=False, which="both")
+    bot.tick_params(top=False, which="both")
+    kw = {"marker": [(-1, -0.5), (1, 0.5)], "markersize": 10, "linestyle": "none", "color": "k",
+          "mec": "k", "mew": 1, "clip_on": False}
+    top.plot([0, 1], [0, 0], transform=top.transAxes, **kw)
+    bot.plot([0, 1], [1, 1], transform=bot.transAxes, **kw)
+    top.set_ylabel("")
+    bot.set_ylabel(ytitle, fontsize=fs + 1)
+    bot.yaxis.set_label_coords(-0.09, 1.0)
+
+
 def _ternary_frame(ax, plots, books, fs):
     """Triangle, 10% grid lines and corner labels for a ternary plot (A left, B right, C top)."""
     h = np.sqrt(3) / 2
@@ -437,9 +466,16 @@ def _render(fig, g, books, matrices):
     layout = g.get("layout", "single") if flat else "single"
     if layout == "stack" and len(data_idx) < 2:
         layout = "single"
+    if layout == "single" and flat and _valid_break(g.get("y", {}).get("break")):
+        layout = "ybreak"
     if layout == "stack":
         axes = list(fig.subplots(len(data_idx), 1, sharex=True, squeeze=False)[:, 0])
         fig.subplots_adjust(hspace=0)
+    elif layout == "ybreak":
+        gs = fig.add_gridspec(2, 1, hspace=0)
+        top = fig.add_subplot(gs[0])
+        axes = [top, fig.add_subplot(gs[1], sharex=top)]
+        top.tick_params(labelbottom=False)
     elif layout == "residuals":
         gs = fig.add_gridspec(2, 1, height_ratios=[3, 1], hspace=0)
         top = fig.add_subplot(gs[0])
@@ -473,6 +509,8 @@ def _render(fig, g, books, matrices):
             target = ax
         try:
             yc = _draw(target, p, k, books, g, fig, lambda: next(slots), matrices)
+            if layout == "ybreak" and target is ax:  # the same data in the lower panel
+                _draw(axes[1], dict(p, label="_nolegend_"), k, books, g, fig, lambda: next(slots), matrices)
         except KeyError:
             continue  # its workbook, sheet, column or matrix was deleted
         except Exception as ex:  # one bad plot must not blank the graph
@@ -503,6 +541,8 @@ def _render(fig, g, books, matrices):
         _apply_axis(axes[-1], g.get("x", {}), "x", titles.get("x", "X"), fs)
         if layout != "stack":
             _apply_axis(ax, g.get("y", {}), "y", titles.get("y", "Y"), fs)
+        if layout == "ybreak":
+            _finish_break(axes, g["y"]["break"], g.get("y", {}).get("title") or titles.get("y", "Y"), fs)
         if layout == "residuals":
             axes[1].set_ylabel("Residual", fontsize=fs)
             axes[1].axhline(0, color="#777777", linewidth=1)
@@ -561,5 +601,5 @@ def _render(fig, g, books, matrices):
         fig.text(0.01, 0.01, "Not drawn: " + "; ".join(errors), color="#c00000", fontsize=8)
     if isinstance(fig, Figure):
         # tight layout re-runs on every draw so resizing never clips labels; panels keep zero gap
-        fig.set_layout_engine(PanelLayout(fs) if layout in ("stack", "residuals") else "tight")
+        fig.set_layout_engine(PanelLayout(fs) if layout in ("stack", "residuals", "ybreak") else "tight")
     return ax, ax2

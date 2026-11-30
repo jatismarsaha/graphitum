@@ -76,8 +76,13 @@ class GraphView(QWidget):
 
     def _picked(self, ev):
         """Start dragging a text label (legends drag on their own)."""
-        if hasattr(ev.artist, "_pw_text") and not self._busy():
+        if self._busy():
+            return
+        if hasattr(ev.artist, "_pw_text"):
             self._drag = ev.artist
+        elif hasattr(ev.artist, "_pw_plot"):  # click a curve: open its settings
+            self.main.focus_properties()
+            self.main.props.focus_plot(ev.artist._pw_plot)
 
     def _busy(self):
         return any(self.tools[k].isChecked() for k in ("pan", "zoom", "reader"))
@@ -159,6 +164,9 @@ class GraphView(QWidget):
             for t in ax.texts:
                 if hasattr(t, "_pw_text"):
                     t.set_picker(True)
+            for ln in ax.get_lines():
+                if hasattr(ln, "_pw_plot"):
+                    ln.set_picker(5)
             leg = ax.get_legend()
             if leg is not None:
                 leg.set_draggable(True)

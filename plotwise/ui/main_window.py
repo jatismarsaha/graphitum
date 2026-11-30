@@ -196,6 +196,8 @@ class MainWindow(QMainWindow):
         add(m, "Add Reference Line...", self.add_refline)
         add(m, "Rescale", lambda: self.rescale(), "Ctrl+R", "home")
         m.addSeparator()
+        add(m, "Merge Graphs into Page...", self.merge_graphs)
+        add(m, "Extract Plots to Separate Graphs", self.extract_plots)
         add(m, "Save Graph as Template...", self.save_template)
         add(m, "Apply Template...", self.apply_template)
 
@@ -903,6 +905,31 @@ class MainWindow(QMainWindow):
             g.spec.get(key, {}).update(min=None, max=None)
         g.render()
         self.props.refresh()
+
+    def merge_graphs(self):
+        names = [v.name for v in self.views if isinstance(v, GraphView)]
+        if len(names) < 2:
+            raise UserError("There need to be at least two graphs to merge.")
+        r = ask(self, "Merge Graphs", [(n, n, True) for n in names] + [("cols", "Columns", 2)])
+        if r:
+            chosen = [n for n in names if r[n]]
+            if not chosen:
+                raise UserError("Tick at least one graph.")
+            return self.new_layout(plotting.new_page(self.unique("Layout"), chosen, cols=max(1, r["cols"])))
+
+    def extract_plots(self):
+        g = self.need(GraphView)
+        plots = g.data_plots()
+        if len(plots) < 2:
+            raise UserError("This graph has only one data plot.")
+        out = []
+        keep = {k: copy.deepcopy(g.spec[k]) for k in plotting.graph.TEMPLATE_KEYS if k in g.spec}
+        keep["layout"] = "single"
+        for p in plots:
+            q = dict(p, axis="left", panel=0)
+            q.pop("panel")
+            out.append(self.new_graph(plotting.new_graph(self.unique("Graph"), [q], **keep)))
+        return out
 
     def save_template(self):
         g = self.need(GraphView)

@@ -275,3 +275,24 @@ def test_drag_legend_and_text_are_saved(win):
     assert g.spec.get("legend_xy") is not None
     win.undo()
     assert g.spec.get("legend_xy") is None
+
+
+def test_click_curve_extract_and_merge(win, monkeypatch):
+    from types import SimpleNamespace
+    from plotwise.ui import main_window as mw
+    v = win.views[0]
+    v.paste("1\t2\t5\n2\t4\t6\n3\t9\t7")
+    v.selectAll()
+    g = win.plot("line+symbol")
+    g.render()
+    g.canvas.draw()
+    ln = next(l for l in g.fig.axes[0].get_lines() if hasattr(l, "_pw_plot"))
+    win.props.show_for(g)
+    g._picked(SimpleNamespace(artist=ln))
+    assert len(win.props.plot_boxes) == 2
+    parts = win.extract_plots()
+    assert len(parts) == 2 and all(len(p.spec["plots"]) == 1 for p in parts)
+    names = [x.name for x in win.views if x.kind == "Graph"]
+    monkeypatch.setattr(mw, "ask", lambda *a, **k: {**{n: True for n in names}, "cols": 3})
+    page = win.merge_graphs()
+    assert page.page["cells"] == names and page.page["cols"] == 3

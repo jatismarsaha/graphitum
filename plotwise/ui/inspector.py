@@ -63,7 +63,10 @@ class Inspector(QScrollArea):
             self._num(f, "From", cfg, "min")
             self._num(f, "To", cfg, "max")
             self._combo(f, "Scale", cfg, "scale", plotting.SCALES, default=plotting.axis_scale(cfg))
+            if key == "y":
+                self._break(f, cfg)
             lay.addWidget(box)
+        self.plot_boxes = []
         for k, p in enumerate(g["plots"]):
             if "matrix" in p:
                 name = f"matrix {p['matrix']}"
@@ -86,6 +89,7 @@ class Inspector(QScrollArea):
             self._check(f, "Hollow symbol", p, "hollow")
             self._combo(f, "Line style", p, "linestyle", list(plotting.LINESTYLES))
             self._dspin(f, "Line width", p, "linewidth", 1.5)
+            self.plot_boxes.append(box)
             rm = QPushButton("Remove from graph")
             rm.clicked.connect(lambda checked=False, i=k: self._remove(gv, i))
             f.addRow(rm)
@@ -175,6 +179,27 @@ class Inspector(QScrollArea):
                 self._set(p, "color", c.name())
         b.clicked.connect(pick)
         f.addRow("Color", b)
+
+    def _break(self, f, cfg):
+        b = cfg.get("break")
+        e = QLineEdit("" if not b else f"{b[0]:g}, {b[1]:g}")
+        e.setPlaceholderText("none (e.g. 5, 90)")
+
+        def done():
+            parts = [num_or_none(t) for t in e.text().split(",")]
+            val = [min(parts), max(parts)] if len(parts) == 2 and None not in parts and parts[0] != parts[1] else None
+            self._set(cfg, "break", val)
+        e.editingFinished.connect(done)
+        f.addRow("Axis break from, to", e)
+
+    def focus_plot(self, k):
+        """Scroll to plot k's settings and outline them briefly."""
+        boxes = getattr(self, "plot_boxes", [])
+        if 0 <= k < len(boxes):
+            self.ensureWidgetVisible(boxes[k], 0, 40)
+            boxes[k].setStyleSheet("QGroupBox { border: 2px solid palette(highlight); }")
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(1500, lambda b=boxes[k]: b.setStyleSheet(""))
 
     def _set(self, d, key, value):
         if d.get(key) == value:

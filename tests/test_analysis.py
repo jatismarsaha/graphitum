@@ -270,3 +270,20 @@ def test_milestone7_geometry_is_correct():
     fig = Figure()
     graphs.render_graph(fig, g, {"W": wb2})
     assert len(fig.axes) == 2 and fig.axes[0].get_legend() is not None
+
+
+def test_y_axis_break_splits_the_range():
+    wb = core.Workbook("B", 0)
+    wb.add_column("X").values = [1, 2, 3, 4, 5]
+    wb.add_column("Y").values = [1, 2, 3, 95, 100]
+    g = graphs.new_graph("G", [{"book": "B", "x": "A", "y": "B", "kind": "line+symbol"}], y={"break": [5, 90]})
+    fig = Figure()
+    graphs.render_graph(fig, g, {"B": wb})
+    top, bot = fig.axes[:2]
+    assert top.get_ylim()[0] == 90 and top.get_ylim()[1] >= 100
+    assert bot.get_ylim()[1] == 5 and bot.get_ylim()[0] <= 1
+    assert top.get_legend() is not None and len(top.get_legend().get_texts()) == 1  # no duplicate entry
+    g["y"]["break"] = [9, 3]  # invalid (reversed) breaks are ignored, not fatal
+    fig = Figure()
+    graphs.render_graph(fig, g, {"B": wb})
+    assert len(fig.axes) == 1
