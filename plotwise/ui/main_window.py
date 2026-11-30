@@ -11,7 +11,7 @@ import numpy as np
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QInputDialog, QMainWindow, QMdiArea,
-                               QMdiSubWindow, QMessageBox, QPlainTextEdit, QToolBar, QTreeWidget,
+                               QMdiSubWindow, QMenu, QMessageBox, QPlainTextEdit, QToolBar, QTreeWidget,
                                QTreeWidgetItem)
 
 from .. import __version__, core, plotting
@@ -147,7 +147,7 @@ class MainWindow(QMainWindow):
         add(m, "Export Graph...", self.export_dialog, "Ctrl+E", "export")
         add(m, "Copy Graph as Image", lambda: self.need(GraphView).copy_image(), "Ctrl+Shift+C")
         m.addSeparator()
-        add(m, "Quit", self.close, QKeySequence.Quit)
+        add(m, "Quit", self.close, QKeySequence.Quit if sys.platform == "darwin" else "Alt+F4")
 
         m = mb.addMenu("&Edit")
         add(m, "Undo", self.undo, QKeySequence.Undo, "undo")
@@ -159,7 +159,9 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         add(m, "Add New Column", self.add_column, "Ctrl+D")
         add(m, "Delete Column", self.delete_columns)
-        add(m, "Set Column Values...", self.set_values_dialog, "Ctrl+Shift+F")
+        add(m, "Clear Column", self.clear_column)
+        add(m, "Set Column Values...", self.set_values_dialog,
+            "Ctrl+Shift+F" if sys.platform == "darwin" else "Ctrl+Q")
         add(m, "Set F(x) Formula...", self.set_formula_dialog)
         add(m, "Sort Worksheet by Column...", self.sort_dialog)
         add(m, "Add Sheet", self.add_sheet)
@@ -266,9 +268,18 @@ class MainWindow(QMainWindow):
         add(m, "Floating Windows", lambda: self.mdi.setViewMode(QMdiArea.SubWindowView))
         add(m, "Tile", self.mdi.tileSubWindows)
         add(m, "Cascade", self.mdi.cascadeSubWindows)
-        m.addSeparator()
+
+        m = mb.addMenu("&View")
         for d in self.docks.values():
             m.addAction(d.toggleViewAction())
+
+        m = mb.addMenu("&Worksheet")
+        add(m, "Add Sheet", self.add_sheet)
+        add(m, "Add New Column", self.add_column)
+        add(m, "Sort Worksheet by Column...", self.sort_dialog)
+        add(m, "Clear Worksheet", self.clear_sheet)
+        add(m, "Export Worksheet...", self.export_sheet_dialog)
+
         m = mb.addMenu("&Help")
         add(m, "About Plotwise", self.about)
 
@@ -278,13 +289,31 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         self.addToolBar(tb)
         for name in ["New Workbook", "Open Project...", "Save Project", "Import Data...", None, "Undo", "Redo",
-                     None, "Line", "Scatter", "Column", "Area", "Histogram", "Box", "Contour", "3D surface", None,
-                     "Nonlinear Curve Fit...", "Smooth...", "Find Peaks...", "Descriptive Statistics", None,
+                     None, "Nonlinear Curve Fit...", "Smooth...", "Find Peaks...", "Descriptive Statistics", None,
                      "Export Graph...", "Python Console"]:
             if name is None:
                 tb.addSeparator()
             else:
                 tb.addAction(self.acts[name])
+        pb = QToolBar("Plot types")
+        pb.setObjectName("Plot types")
+        pb.setIconSize(self.icon_size)
+        self.addToolBar(Qt.BottomToolBarArea, pb)
+        for name in ["Line", "Scatter", "Line+symbol", "Column", "Grouped column", "Area", "Histogram", "Box",
+                     "Contour", "Heatmap", "3D surface"]:
+            a = self.acts[name]
+            if a.icon().isNull():
+                a.setIcon(self.ic({"Line+symbol": "line", "Grouped column": "column", "Heatmap": "contour"}[name]))
+            pb.addAction(a)
+        order = ["&File", "&Edit", "&View", "&Plot", "&Column", "&Worksheet", "&Graph", "&Analysis",
+                 "&Statistics", "&Tools", "&Window", "&Help"]
+        menus = {a.text(): a for a in mb.actions()}
+        for a in mb.actions():
+            mb.removeAction(a)
+        for t in order:
+            mb.addAction(menus.pop(t))
+        for a in menus.values():  # anything not listed keeps its place at the end
+            mb.addAction(a)
 
     def guard(self, slot):
         """Run a command; a UserError becomes a message, anything else is shown, never fatal."""
@@ -472,10 +501,57 @@ class MainWindow(QMainWindow):
         if wb.name in self.books:
             wb.name = self.unique(wb.name + "_")
         self.books[wb.name] = wb
-        return self.add_window(BookView(wb, self._book_snapshot))
+        v = self.add_window(BookView(wb, self._book_snapshot))
+        for w in (v.table, v.table.horizontalHeader()):
+            w.setContextMenuPolicy(Qt.CustomContextMenu)
+        v.table.customContextMenuRequested.connect(lambda pos, v=v: self._column_menu(v, v.table.viewport(), pos))
+        hdr = v.table.horizontalHeader()
+        hdr.customContextMenuRequested.connect(lambda pos, v=v: self._column_menu(v, hdr, pos, header=True))
+        hdr.sectionDoubleClicked.connect(lambda j, v=v: (v.selectColumn(j), self.focus_properties()))
+        return v
 
     def new_graph(self, spec):
-        return self.add_window(GraphView(self, spec))
+        g = self.add_window(GraphView(self, spec))
+        g.canvas.setContextMenuPolicy(Qt.CustomContextMenu)
+        g.canvas.customContextMenuRequested.connect(lambda pos, g=g: self._graph_menu(g, pos))
+        return g
+
+    def _menu_from(self, entries):
+        m = QMenu(self)
+        for e in entries:
+            if e is None:
+                m.addSeparator()
+            elif isinstance(e, tuple):
+                sub = m.addMenu(e[0])
+                for name in e[1]:
+                    sub.addAction(self.acts[name])
+            else:
+                m.addAction(self.acts[e])
+        return m
+
+    def _column_menu(self, v, widget, pos, header=False):
+        """Right-click on a column: the column commands, acting on that column."""
+        j = v.table.horizontalHeader().logicalIndexAt(pos) if header else v.table.indexAt(pos).column()
+        if j >= 0 and j not in v.selected_columns():
+            v.selectColumn(j)
+        self.activate(v.name)
+        m = self._menu_from([("Set As", [f"Set as {r}" for r in core.ROLES]), "Set Column Values...",
+                             "Set F(x) Formula...", None,
+                             ("Plot", ["Line", "Scatter", "Line+symbol", "Column", "Grouped column",
+                                       "Stacked column", "Area", "Histogram", "Box", "Violin", "Double-Y Axis"]),
+                             None, "Descriptive Statistics", "Sort Worksheet by Column...", None,
+                             "Add New Column", "Delete Column", "Clear Column"])
+        m.exec(widget.mapToGlobal(pos))
+
+    def _graph_menu(self, g, pos):
+        self.activate(g.name)
+        m = self._menu_from(["Rescale", None, "Add Text...", "Add Reference Line...",
+                             "Add Selected Columns to Graph...", None, "Nonlinear Curve Fit...", "Fit Linear",
+                             "Find Peaks...", None, "Copy Graph as Image", "Export Graph...", None,
+                             "Save Graph as Template...", "Apply Template..."])
+        m.addSeparator()
+        m.addAction("Properties...", self.focus_properties)
+        m.exec(g.canvas.mapToGlobal(pos))
 
     def new_matrix(self, m):
         self.matrices[m.name] = m
@@ -650,6 +726,22 @@ class MainWindow(QMainWindow):
         v.wb.add_column("Y")
         v.model_.refresh()
         self.props.refresh()
+
+    def clear_column(self):
+        v, cols = self.chosen()
+        self.snapshot(v)
+        for c in cols:
+            c.values = []
+        v.model_.recalc()
+        v.model_.refresh()
+
+    def clear_sheet(self):
+        v = self.need(BookView)
+        self.snapshot(v)
+        for c in v.wb.columns:
+            c.values = []
+            c.formula = ""
+        v.model_.refresh()
 
     def add_sheet(self):
         v = self.need(BookView)

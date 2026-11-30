@@ -73,3 +73,29 @@ def test_box_plot_uses_every_selected_column(qapp):
     assert pw.pfmt(0.0) == "< 1e-15" and pw.pfmt(0.03) == "= 0.03"
     w.dirty = False
     w.close()
+
+
+def test_right_click_menus_and_familiar_menu_order(qapp, monkeypatch):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QMenu
+    shown = []
+    monkeypatch.setattr(QMenu, "exec", lambda self, *a: shown.append([x.text() for x in self.actions()]))
+    w = pw.MainWindow()
+    assert [a.text() for a in w.menuBar().actions()][:6] == ["&File", "&Edit", "&View", "&Plot", "&Column",
+                                                             "&Worksheet"]
+    v = w.views[0]
+    v.paste("1\t2\n2\t3\n3\t5")
+    hdr = v.table.horizontalHeader()
+    w._column_menu(v, hdr, QPoint(hdr.sectionViewportPosition(1) + 5, 5), header=True)
+    assert v.selected_columns() == [1] and "Set Column Values..." in shown[-1]
+    g = w.plot("scatter")
+    w._graph_menu(g, QPoint(10, 10))
+    assert "Rescale" in shown[-1] and "Properties..." in shown[-1]
+    w.activate(v.name)
+    v.selectColumn(1)
+    w.clear_column()
+    assert v.wb.columns[1].values == []
+    w.undo()
+    assert v.wb.columns[1].values == [2.0, 3.0, 5.0]
+    w.dirty = False
+    w.close()
