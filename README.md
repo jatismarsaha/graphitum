@@ -127,6 +127,11 @@ python -m graphitum
 To run the tests: `pip install ".[test]"`, then `QT_QPA_PLATFORM=offscreen pytest`. See
 [ARCHITECTURE.md](ARCHITECTURE.md) for how the code is organised.
 
+## Guides
+
+- [User guide and tutorials](USER_GUIDE.md)
+- [Python console and plugins](SCRIPTING.md)
+
 ## Roadmap
 
 Global fitting with shared parameters, implicit and surface fitting, more statistical plots (Q-Q, CDF,

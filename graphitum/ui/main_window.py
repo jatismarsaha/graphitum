@@ -8,8 +8,8 @@ import sys
 import traceback
 
 import numpy as np
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QAction, QIcon, QKeySequence
+from PySide6.QtCore import QSize, Qt, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QInputDialog, QMainWindow, QMdiArea,
                                QMdiSubWindow, QMenu, QMessageBox, QPlainTextEdit, QToolBar, QTreeWidget,
                                QTreeWidgetItem)
@@ -19,7 +19,7 @@ from ..analysis import fitting, fitting_more, multivariate, optics, peaks, recip
 from . import theme
 from .composer import LayoutView
 from .console import Console
-from . import dialogs
+from . import dialogs, plugins
 from .dialogs import ask
 from .graph_window import GraphView
 from .inspector import Inspector
@@ -162,6 +162,7 @@ class MainWindow(QMainWindow):
         add(m, "Batch Process Files...", self.batch_dialog)
         add(m, "Export Graph...", self.export_dialog, "Ctrl+E", "export")
         add(m, "Copy Graph as Image", lambda: self.need(GraphView).copy_image(), "Ctrl+Shift+C")
+        add(m, "Export Report (HTML/PDF)...", self.report_dialog)
         m.addSeparator()
         add(m, "Quit", self.close, QKeySequence.Quit if sys.platform == "darwin" else "Alt+F4")
 
@@ -299,6 +300,15 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         add(m, "Python Console", lambda: (self.docks["Console"].show(), self.docks["Console"].raise_(),
                                           self.console.inp.setFocus()), "Ctrl+`", "console")
+
+        mp = m.addMenu("Plugins")
+        for text, func, err in plugins.load():
+            if err:
+                mp.addAction(f"{text}: failed to load ({err})").setEnabled(False)
+            else:
+                add(mp, text, lambda f=func: f(self))
+        mp.addSeparator()
+        add(mp, "Open Plugins Folder", self.open_plugins_folder)
 
         m = mb.addMenu("&Window")
         add(m, "Tabbed Windows", lambda: self.mdi.setViewMode(QMdiArea.TabbedView))
@@ -758,6 +768,21 @@ class MainWindow(QMainWindow):
             view.fig.savefig(path, dpi=dpi, bbox_inches="tight")
         self.say(f"Exported {view.name} to {path}" + ("" if path.lower().endswith((".svg", ".pdf", ".eps"))
                                                       else f" at {dpi} dpi"))
+
+    def open_plugins_folder(self):
+        os.makedirs(plugins.FOLDER, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(plugins.FOLDER))
+        self.say(f"Put plugin .py files in {plugins.FOLDER}, then restart Graphitum. See SCRIPTING.md.")
+
+    def report_dialog(self):
+        if not self.views:
+            raise UserError("Nothing to report yet: open or make a workbook or graph first.")
+        name = os.path.splitext(os.path.basename(self.path))[0] if self.path else "Graphitum report"
+        path, _ = QFileDialog.getSaveFileName(self, "Export Report", name, "Web page (*.html);;PDF (*.pdf)")
+        if path:
+            from . import report
+            report.write(self.views, name, path)
+            self.say(f"Report saved to {path}")
 
     # ---------------------------------------------------------- columns and sheets
     def chosen(self):

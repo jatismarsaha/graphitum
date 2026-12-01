@@ -195,3 +195,56 @@ def test_app_icon_ships_and_loads():
     QApplication.instance() or QApplication([])
     assert os.path.exists(mw.ICON)
     assert not QIcon(mw.ICON).isNull()
+
+
+def test_report_html_and_pdf(win, tmp_path):
+    from graphitum.ui import report
+    win.open_sample(mw.sample_names()[0])
+    page = tmp_path / "r.html"
+    report.write(win.views, "Test <report>", str(page))
+    text = page.read_text(encoding="utf-8")
+    assert "Test &lt;report&gt;" in text and "data:image/png;base64," in text and "<table" in text
+    pdf = tmp_path / "r.pdf"
+    report.write(win.views, "Test", str(pdf))
+    assert pdf.read_bytes()[:5] == b"%PDF-" and pdf.stat().st_size > 20_000  # a page with a picture
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_plugins_menu_runs_good_and_reports_broken(tmp_path, monkeypatch):
+    from graphitum.ui import plugins
+    (tmp_path / "hello.py").write_text('def make(app):\n    app.plugin_ran = True\nCOMMANDS = {"Say Hello": make}\n')
+    (tmp_path / "broken.py").write_text("this is not python\n")
+    (tmp_path / "nocmds.py").write_text("x = 1\n")
+    monkeypatch.setattr(plugins, "FOLDER", str(tmp_path))
+    QApplication.instance() or QApplication([])
+    w = mw.MainWindow()
+    acts = {}
+
+    def walk(menu):
+        for a in menu.actions():
+            if a.menu():
+                walk(a.menu())
+            elif a.text():
+                acts[a.text()] = a
+    for a in w.menuBar().actions():
+        walk(a.menu())
+    acts["Say Hello"].trigger()
+    assert w.plugin_ran
+    bad = [t for t in acts if "failed to load" in t]
+    assert len(bad) == 2 and not any(acts[t].isEnabled() for t in bad)
+    w.dirty = False
+    w.close()
+
+
+def test_example_plugin_works(win):
+    from graphitum.ui import plugins
+    folder = os.path.join(os.path.dirname(__file__), "..", "examples", "plugins")
+    cmds = {t: f for t, f, err in plugins.load(folder)}
+    cmds["Example: Sine Table"](win)
+    v = win.views[-1]
+    assert v.wb.columns[1].long_name == "sin(x)"
+    v.selectColumn(1)
+    cmds["Example: log10 of Selected Column"](win)
+    assert len(v.wb.columns) == 3 and v.wb.columns[2].long_name.startswith("log10(")
+    win.undo()
+    assert len(v.wb.columns) == 2

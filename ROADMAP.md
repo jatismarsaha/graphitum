@@ -49,7 +49,9 @@ Status: ✅ done · 🔨 in progress · ⏳ planned
 - Graph digitiser (from images), image import and basic image processing
 
 ## Milestone 10: Professional polish ⏳
-- Signed and notarised macOS app with auto-update
-- Report sheets, PowerPoint/Word export, slide show
-- Plugin/app system for community extensions; Python scripting API documented
-- Localisation, accessibility review, user manual and tutorials
+- ✅ App and window icon
+- ✅ One-click project report (HTML or PDF) with every graph, workbook and note
+- ✅ Plugins (Tools > Plugins) and a documented scripting API: [SCRIPTING.md](SCRIPTING.md)
+- ✅ User guide with tutorials: [USER_GUIDE.md](USER_GUIDE.md)
+- Signed and notarised macOS app: needs a paid Apple account, so the app stays unsigned for now
+- Localisation (needs volunteer translators), accessibility review
