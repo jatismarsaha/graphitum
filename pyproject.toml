@@ -22,4 +22,4 @@ graphitum = "graphitum.ui.main_window:main"
 include = ["graphitum*"]
 
 [tool.setuptools.package-data]
-graphitum = ["samples/*.csv"]
+graphitum = ["samples/*.csv", "ui/icon.png"]

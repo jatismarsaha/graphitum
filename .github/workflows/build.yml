@@ -48,7 +48,7 @@ jobs:
           name: mac-screenshots-${{ matrix.arch }}
           path: mac-screenshots
       - name: Build Graphitum.app
-        run: pyinstaller --windowed --noconfirm --name Graphitum --osx-bundle-identifier io.github.graphitum --collect-all lmfit --collect-submodules statsmodels --collect-data matplotlib --collect-data graphitum run_graphitum.py
+        run: pyinstaller --windowed --noconfirm --name Graphitum --icon graphitum/ui/icon.png --osx-bundle-identifier io.github.graphitum --collect-all lmfit --collect-submodules statsmodels --collect-data matplotlib --collect-data graphitum run_graphitum.py
       - name: Smoke-test the built app
         run: |
           dist/Graphitum.app/Contents/MacOS/Graphitum &
@@ -87,7 +87,7 @@ jobs:
           name: windows-screenshots
           path: windows-screenshots
       - name: Build Graphitum.exe
-        run: pyinstaller --windowed --noconfirm --name Graphitum --collect-all lmfit --collect-submodules statsmodels --collect-data matplotlib --collect-data graphitum run_graphitum.py
+        run: pyinstaller --windowed --noconfirm --name Graphitum --icon graphitum/ui/icon.png --collect-all lmfit --collect-submodules statsmodels --collect-data matplotlib --collect-data graphitum run_graphitum.py
       - name: Smoke-test the built app
         shell: pwsh
         run: |

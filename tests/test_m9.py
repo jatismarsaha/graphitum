@@ -188,3 +188,10 @@ def test_digitizer_window_end_to_end(win, tmp_path):
         dg.ask = orig
     bv = d.done_points()
     assert np.allclose(bv.wb.columns[0].data, xs, atol=1e-6) and np.allclose(bv.wb.columns[1].data, xs ** 2, atol=1e-6)
+
+
+def test_app_icon_ships_and_loads():
+    from PySide6.QtGui import QIcon
+    QApplication.instance() or QApplication([])
+    assert os.path.exists(mw.ICON)
+    assert not QIcon(mw.ICON).isNull()

@@ -9,7 +9,7 @@ import traceback
 
 import numpy as np
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QIcon, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDockWidget, QFileDialog, QInputDialog, QMainWindow, QMdiArea,
                                QMdiSubWindow, QMenu, QMessageBox, QPlainTextEdit, QToolBar, QTreeWidget,
                                QTreeWidgetItem)
@@ -1919,6 +1919,9 @@ class MainWindow(QMainWindow):
                           "with any commercial software vendor.</p>")
 
 
+ICON = os.path.join(os.path.dirname(__file__), "icon.png")
+
+
 def _excepthook(kind, value, tb):
     # Last line of defence: show the error instead of letting Qt abort the app.
     traceback.print_exception(kind, value, tb)
@@ -1930,6 +1933,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Graphitum")
     app.setOrganizationName("Graphitum")
+    app.setWindowIcon(QIcon(ICON))
     sys.excepthook = _excepthook
     w = MainWindow()
     w.show()
