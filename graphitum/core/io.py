@@ -46,7 +46,7 @@ def _fill(wb, df, headers):
         c = ws.add_column("X" if j == 0 else "Y")
         s = df.iloc[:, j]
         num = pd.to_numeric(s, errors="coerce")
-        c.data = num.to_numpy(dtype=float, na_value=np.nan)
+        c.data = num.to_numpy(dtype=float, na_value=np.nan, copy=True)  # pandas 3 returns a read-only view
         if not pd.api.types.is_numeric_dtype(s):  # object or pandas' string dtype
             txt = s.astype(str).str.strip()
             mask = (num.isna() & s.notna() & (txt != "") & (txt != "nan")).to_numpy()
