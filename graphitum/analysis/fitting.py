@@ -253,7 +253,8 @@ def fit(name, x, y, yerr=None, order=2, p0=None, fixed=None, bounds=None,
         pars[nm].set(value=v, vary=nm not in fixed, min=lo, max=hi)
     with np.errstate(all="ignore"):
         res = lm.fit(y, pars, x=x, weights=None if s is None else 1 / s, scale_covar=s is None,
-                     nan_policy="raise", max_nfev=20000)
+                     nan_policy="raise", max_nfev=20000,
+                     fit_kws={"ftol": 1e-14, "xtol": 1e-14})  # tight: NIST StRD needs it (tests/test_nist.py)
     p = np.array([res.params[nm].value for nm in names])
     errors = np.array([res.params[nm].stderr or 0.0 for nm in names], float)
     errors[[i for i, nm in enumerate(names) if nm in fixed]] = 0.0

@@ -3,7 +3,8 @@ import math
 
 import numpy as np
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QTabBar, QTableView, QVBoxLayout, QWidget
 
 from .. import core
@@ -15,6 +16,26 @@ def fmt(v):
     if v is None or (isinstance(v, float) and math.isnan(v)):
         return ""
     return f"{v:.10g}" if isinstance(v, float) else str(v)
+
+
+def sparkline(values, w=44, h=14):
+    """A tiny line drawing of a column's data for its header, or None when there is nothing to draw."""
+    v = np.asarray(values, float)
+    v = v[:: max(1, len(v) // 200)]  # at most ~200 points, so million-row columns stay instant
+    ok = np.isfinite(v)
+    if ok.sum() < 2:
+        return None
+    lo, hi = float(v[ok].min()), float(v[ok].max())
+    t = np.linspace(1, w - 1, len(v))
+    yy = h - 1 - (v - lo) / ((hi - lo) or 1) * (h - 2)
+    pm = QPixmap(w, h)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor("#3b82c4"), 1.2))
+    p.drawPolyline(QPolygonF([QPointF(a, b) for a, b, k in zip(t, yy, ok) if k]))
+    p.end()
+    return pm
 
 
 def num_or_none(text):
@@ -100,6 +121,8 @@ class BookModel(QAbstractTableModel):
                 return c.header()
             if role == Qt.ToolTipRole:
                 return c.label() + (f"\nF(x) = {c.formula}" if c.formula else "")
+            if role == Qt.DecorationRole and c.role != "Label":
+                return sparkline(c.data)  # raw data: a copy per header paint would cost a million-row column
         elif orient == Qt.Vertical and role == Qt.DisplayRole:
             return core.META_LABELS[s] if s < NM else str(s - NM + 1)
         return None

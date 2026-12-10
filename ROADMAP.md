@@ -55,3 +55,14 @@ Status: ✅ done · 🔨 in progress · ⏳ planned
 - ✅ User guide with tutorials: [USER_GUIDE.md](USER_GUIDE.md)
 - Signed and notarised macOS app: needs a paid Apple account, so the app stays unsigned for now
 - Localisation (needs volunteer translators), accessibility review
+
+## Milestone 11: Live analysis, accuracy evidence, project import 🔨 (1–4 ✅, 5 partly)
+1. Accuracy: certified NIST StRD tests (Longley linear; Misra1a, Thurber nonlinear from both start values).
+2. Sparklines row in the worksheet header, under Comments.
+3. Live analysis ✅ for curve fits (⏳ smoothing and peak curves): fit curves remember how they were made and recalculate when
+   their source data changes (fit results sheet updated too; no undo entry per automatic re-run).
+4. Batch plotting: one graph as the template, applied to many files, one graph per file.
+5. Origin project import: ✅ .opj (27 of 30 sample projects load; analysis report sheets and long
+   overflow text are not recovered). ⏳ .opju: its compressed number encoding is not decoded yet.
+   Our own clean-room reader, written from the file bytes. Graphs and styles are not imported.
+6. Full test suite on macOS Apple Silicon and Intel in CI before merging.

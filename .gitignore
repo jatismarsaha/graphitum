@@ -10,3 +10,4 @@ dist/
 .mcp.json
 .claude/
 .antigravity/
+.venv/
