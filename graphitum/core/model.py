@@ -121,7 +121,10 @@ class Column:
 
     def label(self):
         t = self.long_name or self.name
-        return f"{t} ({self.units})" if self.units else t
+        u = self.units.strip()
+        if not u:
+            return t
+        return f"{t} {u}" if u[0] + u[-1] in ("()", "[]") else f"{t} ({u})"  # units already bracketed
 
     def header(self):
         return f"{self.name}({ROLE_TAGS.get(self.role, self.role)})"

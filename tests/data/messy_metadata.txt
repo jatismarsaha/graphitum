@@ -1,0 +1,11 @@
+Spectrum file
+Scan rate	50 nm/min
+Slit	1 nm
+
+Wavelength (nm)	Abs
+400	0.0000
+410	0.0100
+420	0.0200
+430	0.0300
+440	0.0400
+450	0.0500
