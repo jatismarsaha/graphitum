@@ -949,13 +949,15 @@ class MainWindow(QMainWindow):
 
     def set_values_dialog(self):
         v, cols = self.chosen()
-        expr, ok = QInputDialog.getText(self, "Set Column Values",
-                                        f"{cols[0].name} =   e.g.  A*2   col(B)^2   np.sin(col(\"A\"))   sin(i/10)")
-        if ok and expr.strip():
+        r = ask(self, "Set Column Values", [
+            ("expr", f"{cols[0].name} =   e.g.  A*2   col(Voltage)^2   if(B>0, B, 0)   A[i-1]   lg(A)", ""),
+            ("row_from", "From row", 1), ("row_to", "To row (0 = last)", 0)])
+        expr = (r or {}).get("expr", "")
+        if expr.strip():
             self.snapshot(v)
             try:
                 for c in cols:
-                    core.set_column_values(v.wb, c, expr, max(v.wb.nrows(), 1))
+                    core.set_column_values(v.wb, c, expr, max(v.wb.nrows(), 1), r["row_from"], r["row_to"] or None)
             except Exception as ex:
                 self.history.undo.pop()
                 raise UserError(f"Formula error: {ex}") from ex
