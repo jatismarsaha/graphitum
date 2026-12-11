@@ -17,19 +17,23 @@ def _xy(path, xcol, ycol):
     return cols[xcol].numeric(), cols[ycol].numeric(), cols[ycol].label()
 
 
-def run(paths, analysis, fit_name="Gauss", xcol=0, ycol=1):
+def run(paths, analysis, fit_name="Gauss", xcol=0, ycol=1, fit_opts=None):
     """Returns (column names, rows). A file that fails gets its error in the 'Note' column,
-    so one bad file never stops the batch."""
+    so one bad file never stops the batch; a fit that did not converge or has poorly determined
+    parameters gets a warning there. fit_opts: extra arguments for fitting.fit (custom formula,
+    parameter names, start values, fixed parameters, limits, polynomial order)."""
     rows, names = [], None
     for path in paths:
         row = {"File": os.path.basename(path)}
+        note = ""
         try:
             x, y, _ = _xy(path, xcol, ycol)
             if analysis == "Curve fit":
-                r = fitting.fit(fit_name, x, y)
+                r = fitting.fit(fit_name, x, y, **(fit_opts or {}))
                 for p, v, e in zip(r["params"], r["values"], r["errors"]):
                     row[p], row[f"{p} error"] = v, e
                 row["R2"] = r["R2"]
+                note = "warning: " + "; ".join(r["warnings"]) if r["warnings"] else ""
             elif analysis == "Peak count and positions":
                 found = peaks.find_peaks(x, y)
                 row["Peaks"] = float(len(found))
@@ -47,7 +51,7 @@ def run(paths, analysis, fit_name="Gauss", xcol=0, ycol=1):
                 row["x at max"], row["Max"] = float(x[i]), float(y[i])
             else:
                 raise ValueError(f"unknown analysis {analysis}")
-            row["Note"] = ""
+            row["Note"] = note
         except Exception as ex:  # recorded, not raised
             row["Note"] = f"failed: {ex}"
         rows.append(row)

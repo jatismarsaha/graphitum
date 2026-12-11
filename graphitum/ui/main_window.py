@@ -846,11 +846,54 @@ class MainWindow(QMainWindow):
         paths = QFileDialog.getOpenFileNames(self, "Choose files to process", "", core.IMPORT_FILTER)[0]
         if not paths:
             return
-        r = ask(self, "Batch Process", [("analysis", "Analysis", batch.ANALYSES),
-                                        ("fit", "Fit function (for Curve fit)", list(fitting.FITS)),
-                                        ("x", "X column number", 1), ("y", "Y column number", 2)])
-        if r:
-            return self.run_batch(paths, r["analysis"], r["fit"], r["x"] - 1, r["y"] - 1)
+        g = self.active(GraphView)
+        last = (g.spec.get("live") or [None])[-1] if g else None
+        r = ask(self, "Batch Process", [
+            ("analysis", "Analysis", batch.ANALYSES),
+            ("fit", "Fit function (for Curve fit)", fitting.FIT_NAMES),
+            ("order", "Polynomial order", 2),
+            ("expr", "Custom y =", "a*exp(-x/t) + c"), ("params", "Custom parameters", "a, t, c"),
+            ("fixed", "Fixed parameters, e.g. c=0, t=5", ""),
+            ("limits", "Limits, e.g. t=0:100, a=0:", ""),
+            ("last", "Use the function and settings of the last fit on the active graph"
+                     + ("" if last else " (none)"), False),
+            ("x", "X column number", 1), ("y", "Y column number", 2)])
+        if not r:
+            return
+        if r["last"]:
+            if not last:
+                raise UserError("The active graph has no fit to copy: fit one curve first, then run the batch.")
+            a = last["args"]
+            if a.get("method", "least") != "least":
+                raise UserError("Batch fitting repeats least-squares fits only; the last fit used another method.")
+            opts = {k: a[k] for k in self.FIT_KEYS if k in a}
+            return self.run_batch(paths, r["analysis"], a["name"], r["x"] - 1, r["y"] - 1, opts)
+        opts = {"order": r["order"], "expr": r["expr"], "params": r["params"].split(","),
+                "fixed": self._name_values(r["fixed"], "fixed parameter"),
+                "bounds": self._name_values(r["limits"], "limit", pair=True)}
+        return self.run_batch(paths, r["analysis"], r["fit"], r["x"] - 1, r["y"] - 1, opts)
+
+    FIT_KEYS = ("order", "p0", "fixed", "bounds", "expr", "params", "xrange", "weighted", "scale_errors")
+
+    @staticmethod
+    def _name_values(text, what, pair=False):
+        """'a=1, b=2' -> {a: 1.0, b: 2.0}; with pair, 'a=0:10, b=:5' -> {a: (0, 10), b: (None, 5)}."""
+        out = {}
+        for part in filter(str.strip, text.split(",")):
+            name, _, val = part.partition("=")
+            if not name.strip() or not val.strip():
+                raise UserError(f"Write each {what} as name=value, e.g. t=5 (got {part.strip()!r}).")
+            if pair:
+                lo, _, hi = val.partition(":")
+                v = (num_or_none(lo) if lo.strip() else None, num_or_none(hi) if hi.strip() else None)
+                ok = (v[0] is not None or not lo.strip()) and (v[1] is not None or not hi.strip())
+            else:
+                v = num_or_none(val)
+                ok = v is not None
+            if not ok:
+                raise UserError(f"Could not read the number in {part.strip()!r}.")
+            out[name.strip()] = v
+        return out
 
     def batch_plot_dialog(self):
         g = self.need(GraphView)
@@ -859,9 +902,14 @@ class MainWindow(QMainWindow):
         paths = QFileDialog.getOpenFileNames(self, "Choose files to plot", "", core.IMPORT_FILTER)[0]
         if paths:
             folder = QFileDialog.getExistingDirectory(self, "Also save each graph as PNG and PDF here (Cancel = don't)")
-            self.batch_plot(g, paths, folder or None)
+            dpi = 300
+            if folder:
+                dpi, ok = QInputDialog.getInt(self, "Batch Plot", "Resolution of the saved PNG files (dpi)", 300, 50, 2400)
+                if not ok:
+                    return
+            self.batch_plot(g, paths, folder or None, dpi)
 
-    def batch_plot(self, g, paths, folder=None):
+    def batch_plot(self, g, paths, folder=None, dpi=300):
         """One new graph per file, styled like graph g and plotting the same columns. Fits on g
         are repeated on every graph (each one live, with its own results sheet)."""
         made, failed = [], []
@@ -882,32 +930,38 @@ class MainWindow(QMainWindow):
             if folder:
                 stem = os.path.join(folder, os.path.splitext(os.path.basename(path))[0])
                 for ext in ("png", "pdf"):
-                    ng.fig.savefig(f"{stem}.{ext}", dpi=300)
+                    ng.fig.savefig(f"{stem}.{ext}", dpi=dpi)
             made.append(ng)
         self.say(f"Batch plot: {len(made)} graph(s) made" + (f"; could not read {', '.join(failed)}" if failed else ""))
         return made
 
-    def run_batch(self, paths, analysis, fit_name="Gauss", xcol=0, ycol=1):
+    def run_batch(self, paths, analysis, fit_name="Gauss", xcol=0, ycol=1, fit_opts=None):
         from ..analysis import batch
-        names, rows = batch.run(paths, analysis, fit_name, xcol, ycol)
+        names, rows = batch.run(paths, analysis, fit_name, xcol, ycol, fit_opts)
         cols = [(n, "Label" if n in ("File", "Note") else "Y", [row.get(n) for row in rows]) for n in names]
-        failed = sum(1 for row in rows if row["Note"])
+        failed = sum(1 for row in rows if row["Note"].startswith("failed"))
+        warned = sum(1 for row in rows if row["Note"].startswith("warning"))
         self.say(f"Batch {analysis}: {len(rows)} files, {len(rows) - failed} succeeded"
-                 + (f", {failed} failed (see the Note column)" if failed else ""))
+                 + (f", {failed} failed" if failed else "") + (f", {warned} with warnings" if warned else "")
+                 + (" (see the Note column)" if failed or warned else ""))
         return self.results_book("Batch", cols)
 
     def mask_cells(self, on=True):
         """Mask (or unmask) the selected data cells: values stay, analyses skip them."""
         v = self.need(BookView)
-        cells = [(i.column(), i.row() - NM) for i in v.table.selectedIndexes() if i.row() >= NM]
+        # ranges, not cells: a selected million-row column must not be listed cell by cell
+        cells = [(j, range(max(top, NM) - NM, min(bottom - NM + 1, len(v.wb.columns[j])))) for top, bottom, left, right in v.selected_ranges()
+                 for j in range(left, min(right + 1, len(v.wb.columns)))]
+        cells = [(j, rows) for j, rows in cells if len(rows)]
         if not cells:
             raise UserError("Select the data cells to mask (not the Long Name / Units rows).")
         self.snapshot(v)
-        for j, r in cells:
-            if j < len(v.wb.columns):
-                (v.wb.columns[j].mask.add if on else v.wb.columns[j].mask.discard)(r)
+        for j, rows in cells:
+            m = v.wb.columns[j].mask
+            m.update(rows) if on else m.difference_update(rows)
+        n = sum(len(rows) for _, rows in cells)
         v.model_.refresh()
-        self.statusBar().showMessage(f"{'Masked' if on else 'Unmasked'} {len(cells)} cell(s)", 4000)
+        self.statusBar().showMessage(f"{'Masked' if on else 'Unmasked'} {n} cell(s)", 4000)
 
     def unmask_all(self):
         v = self.need(BookView)
@@ -1303,7 +1357,8 @@ class MainWindow(QMainWindow):
             p0, fixed, bounds = d.settings()
             self.do_fit(g, d.plot.currentIndex(), d.func.currentText(), d.order.value(),
                         p0=p0 or None, fixed=fixed, bounds=bounds, expr=d.expr.text(),
-                        params=d.pnames.text().split(","),
+                        params=d.pnames.text().split(","), weighted=d.weight.isChecked(),
+                        scale_errors=d.scale_choice(),
                         xrange=g.xview() if d.in_view.isChecked() else None, band=d.band.isChecked(),
                         prediction=d.pred.isChecked(), residuals=d.resid.isChecked(),
                         method=d.method.currentText().split(" ")[0].lower())
@@ -1319,7 +1374,8 @@ class MainWindow(QMainWindow):
                 r = fitting_more.fit_robust(name, x, y, order, **opts)
             elif method == "orthogonal":
                 xe = plotting.render._extra(p, self.books, "xerr", len(y))
-                r = fitting_more.fit_odr(name, x, y, xe, e, order, opts.get("expr"), opts.get("params"))
+                r = fitting_more.fit_odr(name, x, y, xe, e if opts.get("weighted", True) else None, order,
+                                         opts.get("expr"), opts.get("params"))
                 band = prediction = False  # bands come from the least-squares covariance
             else:
                 r = fitting.fit(name, x, y, e, order, **opts)
@@ -1356,9 +1412,7 @@ class MainWindow(QMainWindow):
             for q in g.spec["plots"][n0:]:
                 q["live"] = live["id"]
         g.render()
-        table = [("Parameter", "Label", r["params"] + ["N", "R^2", "Adj. R^2", "Reduced Chi^2", "AIC", "BIC"]),
-                 ("Value", "Y", r["values"] + [float(r["N"]), r["R2"], r["AdjR2"], r["RedChi2"], r["AIC"], r["BIC"]]),
-                 ("Standard Error", "yErr", list(r["errors"]))]
+        table = self.fit_table(r)
         rb = self.books.get(live.get("results")) if live else None
         if rb is not None and live.get("results_made"):  # re-run: update the same results sheet in place
             for c, (_, _, vals) in zip(rb.columns, table):
@@ -1376,6 +1430,25 @@ class MainWindow(QMainWindow):
             live["results"], live["results_made"] = view.wb.name, True
         self.activate(g.name)
         return r
+
+    @staticmethod
+    def fit_table(r):
+        """Results-sheet columns of a fit: per-parameter statistics, then goodness of fit and a
+        Converged row; warnings go in the Note column. A missing number is NaN, shown blank."""
+        nan, k = math.nan, len(r["params"])
+        stat = ["N", "R^2", "Adj. R^2", "Reduced Chi^2", "AIC", "BIC", "Converged"]
+        conv = "yes" if r.get("converged", True) else "no"
+        warn = [w for w in r.get("warnings", []) if "converge" not in w]
+        pad = [nan] * len(stat)
+        return [("Parameter", "Label", r["params"] + stat),
+                ("Value", "Y", r["values"] + [float(r["N"]), r["R2"], r["AdjR2"], r["RedChi2"], r["AIC"], r["BIC"], conv]),
+                ("Standard Error", "yErr", list(r["errors"]) + pad),
+                ("95% CI low", "Y", list(r.get("ci_low", [nan] * k)) + pad),
+                ("95% CI high", "Y", list(r.get("ci_high", [nan] * k)) + pad),
+                ("t value", "Y", list(r.get("tvalue", [nan] * k)) + pad),
+                ("Prob>|t|", "Y", list(r.get("prob", [nan] * k)) + pad),
+                ("Note", "Label", list(r.get("notes", [""] * k)) + [""] * (len(stat) - 1)
+                 + ["; ".join(([] if conv == "yes" else [r.get("message", "")]) + warn)])]
 
     def live_recipe(self, g, p, args):
         """Store how a fit was made in the graph spec, so it can run again. None if the settings

@@ -213,8 +213,13 @@ class BookView(QWidget):
     def selectAll(self):
         self.table.selectAll()
 
+    def selected_ranges(self):
+        """[(top, bottom, left, right)] of the selection, inclusive. Never lists cells one by one:
+        a selected million-row column is one range, and selectedIndexes() would call flags() per cell."""
+        return [(r.top(), r.bottom(), r.left(), r.right()) for r in self.table.selectionModel().selection()]
+
     def selected_columns(self):
-        return sorted({i.column() for i in self.table.selectedIndexes()})
+        return sorted({j for _, _, a, b in self.selected_ranges() for j in range(a, b + 1)})
 
     def eventFilter(self, obj, e):
         if obj is self.table and e.type() == e.Type.KeyPress:
@@ -226,8 +231,14 @@ class BookView(QWidget):
                 return True
             if e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.table.state() != QTableView.EditingState:
                 self.model_.before(self.wb)
-                for i in self.table.selectedIndexes():
-                    self.model_.set_cell(i.row(), i.column(), "")
+                for top, bottom, left, right in self.selected_ranges():
+                    for j in range(left, min(right + 1, len(self.wb.columns))):
+                        for r in range(top, min(bottom + 1, NM)):
+                            self.model_.set_cell(r, j, "")
+                        c, lo, hi = self.wb.columns[j], max(top - NM, 0), bottom - NM + 1
+                        if hi > lo:  # data rows cleared in one slice, not cell by cell
+                            c.data[lo:hi] = np.nan
+                            c.text = {k: t for k, t in c.text.items() if not lo <= k < hi}
                 self.model_.recalc()
                 self.model_.refresh()
                 return True
@@ -268,11 +279,11 @@ class BookView(QWidget):
         self.model_.refresh()
 
     def copy(self):
-        idx = self.table.selectedIndexes()
-        if not idx:
+        rs = self.selected_ranges()
+        if not rs:
             return
-        rows = range(min(i.row() for i in idx), max(i.row() for i in idx) + 1)
-        cols = range(min(i.column() for i in idx), max(i.column() for i in idx) + 1)
+        rows = range(min(r[0] for r in rs), max(r[1] for r in rs) + 1)
+        cols = range(min(r[2] for r in rs), max(r[3] for r in rs) + 1)
         m = self.model_
         QApplication.clipboard().setText("\n".join(
             "\t".join(m.data(m.index(r, c)) or "" for c in cols) for r in rows))
