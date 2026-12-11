@@ -22,6 +22,8 @@ EXPORT_FILTER = "CSV (*.csv);;Tab separated (*.tsv);;Text (*.txt);;Excel (*.xlsx
 ENCODINGS = ("auto", "utf-8", "utf-8-sig", "cp1252", "latin-1", "utf-16", "shift_jis", "gbk")
 _COMMENT = ("#", "%", "!", "//")
 _NUMISH = re.compile(r"[-+]?\.?\d[\d.:/eE+-]*$")  # numbers, dates and times
+_FULLDATE = re.compile(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})([ T]\S+)?$")
+_DOTNUM = re.compile(r"[-+]?\d*\.\d+([eE][-+]?\d+)?$")
 
 
 def read_text(path, encoding="auto"):
@@ -114,7 +116,7 @@ def _dates(s):
     """Days since 1970-01-01 (the usual plotting date number) if every cell is a date-time."""
     v = s.dropna().astype(str).str.strip()
     v = v[v != ""]
-    if v.empty or not v.head(20).map(lambda t: bool(_NUMISH.match(t.split()[0]))).all():
+    if v.empty or not v.map(lambda t: bool(_FULLDATE.match(t))).all():  # never guess a year or a day
         return None
     dayfirst = bool(re.match(r"\d{1,2}\.\d{1,2}\.\d{2,4}", v.iloc[0]))  # 25.01.2004
     try:
@@ -227,15 +229,23 @@ def import_file(path, name=None, delimiter="auto", skip=0, header_rows="auto", d
 
         def cells(ln):
             return _header_cells(ln, delim, ncol)
-    if header_rows == "auto":  # up to 3 lines right above the data with one cell per column
-        k = start - 1
-        while k >= skip and len(hdr_at) < 3 and lines[k].strip() and not lines[k].lstrip().startswith(_COMMENT) \
-                and len(cells(lines[k])) == ncol:
+    def used(row):  # cell count without trailing empty cells ("1,2," has 2)
+        while row and not str(row[-1]).strip():
+            row = row[:-1]
+        return len(row)
+
+    if header_rows == "auto":  # up to 3 text lines right above the data with one cell per column
+        k, width = start - 1, max(used(cells(ln)) for ln in data)
+        while k >= skip and len(hdr_at) < 3 and lines[k].strip() and not lines[k].lstrip().startswith(_COMMENT):
+            row = cells(lines[k])
+            if len(row) != ncol and used(row) != width or any(is_num(v) for v in row):
+                break
             hdr_at.insert(0, k)
             k -= 1
-    if decimal == "auto":
+    if decimal == "auto":  # dots inside dates (25.01.2004) do not count as decimal points
         sample = "\n".join(data)
-        decimal = "," if delim != "," and re.search(r"\d,\d", sample) and not re.search(r"\d\.\d", sample) else "."
+        dots = any(_DOTNUM.match(t) for ln in data for t in re.split(r"[\s;|]+", ln))
+        decimal = "," if delim != "," and re.search(r"\d,\d", sample) and not dots else "."
     if decimal == delim:
         raise ValueError("the decimal separator and the column delimiter are both commas")
     body = io.StringIO(text[sum(len(p) + 1 for p in pieces[:start]):])

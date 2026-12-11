@@ -232,3 +232,18 @@ def test_label_keeps_existing_brackets():
     assert c.label() == "Time [a.u.]"
     c.units = "mA"
     assert c.label() == "Time (mA)"
+
+
+def test_import_edge_cases(tmp_path):
+    def load(text, name="e.csv"):
+        p = tmp_path / name
+        p.write_text(text, encoding="utf-8")
+        return core.import_file(str(p))
+    assert load("Sample,Y\n1-1,2\n1-2,3\n").columns[0].values == ["1-1", "1-2"]  # labels, not dates
+    assert load("t,y\n10:00:00,1\n10:00:05,2\n").columns[0].values == ["10:00:00", "10:00:05"]  # no today's date
+    wb = load("x,y\n1,2,\n3,4,\n")  # trailing delimiter keeps the header
+    assert [c.long_name for c in wb.columns[:2]] == ["x", "y"]
+    wb = load("Gain\t2\nT\tV\n1\t2\n3\t4\n5\t6\n", "g.txt")  # key-value line is not a header
+    assert meta(wb) == [("T", ""), ("V", "")]
+    wb = load("When;V\n25.01.2004 09:38;85,55\n25.01.2004 09:39;85,60\n")  # dotted dates, decimal comma
+    assert wb.columns[1].values == [85.55, 85.6] and "1970" in wb.columns[0].comments
