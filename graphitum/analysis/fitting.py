@@ -2,6 +2,7 @@
 limits, weights, fit ranges and confidence bands."""
 import keyword
 import math
+import time
 
 import numpy as np
 from scipy import stats
@@ -167,7 +168,38 @@ def custom_model(expr, params):
         return np.asarray(eval(code, {"__builtins__": {}}, ns), float) + 0 * x
 
     f(np.array([1.0, 2.0]), *np.ones(len(params)))  # fail early on a typo
-    return f, params, lambda x, y: np.ones(len(params)), f"y = {expr}"
+    return f, params, lambda x, y: multistart(f, len(params), x, y), f"y = {expr}"
+
+
+def multistart(f, k, x, y, starts=60, budget=3.0, seed=0):
+    """Starting values for a formula with no built-in guess: short least-squares runs from all-ones
+    and from random starts spread over many orders of magnitude (scaled to the data), keeping the
+    best. A fixed, seeded set of starts, so the same data always gives the same result; budget (s)
+    only caps a formula so slow that the starts cannot all run."""
+    from scipy.optimize import least_squares
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if len(x) > 300:  # a few hundred points are enough to find the right basin
+        i = np.linspace(0, len(x) - 1, 300).astype(int)
+        x, y = x[i], y[i]
+    best, cost = np.ones(k), np.inf
+    if len(x) < k:
+        return best
+    rng = np.random.default_rng(seed)
+    scales = np.array([1.0, float(np.ptp(x)) or 1.0, float(np.max(np.abs(y))) or 1.0])
+    end = time.perf_counter() + budget
+    for n in range(starts):
+        if n and time.perf_counter() > end:
+            break
+        p0 = np.ones(k) if n == 0 else (np.where(rng.random(k) < 0.85, 1, -1) * 10 ** rng.uniform(-1.5, 1.5, k)
+                                         * scales[rng.integers(0, 3, k)])
+        try:
+            with np.errstate(all="ignore"):
+                r = least_squares(lambda p: f(x, *p) - y, p0, method="lm", max_nfev=40 * (k + 1))
+        except Exception:  # a start where the formula is not finite: try the next one
+            continue
+        if np.isfinite(r.cost) and r.cost < cost and np.all(np.isfinite(r.x)):
+            best, cost = r.x, r.cost
+    return best
 
 
 def model(name, order=2, expr=None, params=None):
@@ -204,18 +236,54 @@ def _lm_model(f, names):
     return lmfit.Model(ns["_model"], independent_vars=["x"])
 
 
+def param_stats(names, values, errors, fixed, dof, converged=True, message="", level=0.95):
+    """Confidence intervals, t values, Prob>|t| and plain-language warnings for fitted parameters.
+    A missing standard error stays NaN (never 0), and so do its interval, t and probability."""
+    v, e = np.asarray(values, float), np.asarray(errors, float)
+    free = np.array([nm not in fixed for nm in names], bool)
+    tc = stats.t.ppf((1 + level) / 2, dof)
+    with np.errstate(all="ignore"):
+        tval = np.where(free & (e > 0), v / e, np.nan)
+        prob = 2 * stats.t.sf(np.abs(tval), dof)
+        lo, hi = np.where(free, v - tc * e, np.nan), np.where(free, v + tc * e, np.nan)
+    warnings, notes = [], []
+    if not converged:
+        warnings.append(f"the fit did not converge ({message}); treat the values with care")
+    missing = [nm for nm, f_, ee in zip(names, free, e) if f_ and not np.isfinite(ee)]
+    if missing:
+        warnings.append("no standard error for " + ", ".join(missing) + ": the covariance could not be "
+                        "estimated (parameters may depend on each other, or the fit did not settle)")
+    for nm, f_, vv, ee in zip(names, free, v, e):
+        if not f_:
+            notes.append("fixed")
+        elif not np.isfinite(ee):
+            notes.append("no standard error")
+        elif ee > 10 * abs(vv):
+            ratio = f"{ee / abs(vv):.0f} times" if vv else "larger than"
+            warnings.append(f"{nm} is poorly determined: its standard error is {ratio} its value")
+            notes.append("poorly determined")
+        else:
+            notes.append("")
+    return {"ci_low": [float(a) for a in lo], "ci_high": [float(a) for a in hi], "tvalue": [float(a) for a in tval],
+            "prob": [float(a) for a in prob], "notes": notes, "warnings": warnings, "level": level}
+
+
 def fit(name, x, y, yerr=None, order=2, p0=None, fixed=None, bounds=None,
-        expr=None, params=None, xrange=None):
+        expr=None, params=None, xrange=None, weighted=True, scale_errors=None):
     """Least-squares fit (lmfit, Levenberg-Marquardt); weighted by 1/yerr^2 when yerr is given.
 
     fixed: {param: value} held constant; bounds: {param: (lo, hi)}, None = open;
-    xrange: (lo, hi) fits only that part of the data. Returns a dict.
+    xrange: (lo, hi) fits only that part of the data; weighted=False ignores yerr;
+    scale_errors: scale parameter errors by sqrt(reduced chi^2) (None = only when unweighted).
+    Returns a dict.
     """
     x, y = np.asarray(x, float), np.asarray(y, float)
     n = min(len(x), len(y))
     x, y = x[:n], y[:n]
     m = np.isfinite(x) & np.isfinite(y)
     s = None
+    if not weighted:
+        yerr = None
     if yerr is not None:
         yerr = np.asarray(yerr, float)[:n]
         m &= np.isfinite(yerr) & (yerr > 0)
@@ -252,11 +320,13 @@ def fit(name, x, y, yerr=None, order=2, p0=None, fixed=None, bounds=None,
             v = min(max(v, lo + span), hi - span)
         pars[nm].set(value=v, vary=nm not in fixed, min=lo, max=hi)
     with np.errstate(all="ignore"):
-        res = lm.fit(y, pars, x=x, weights=None if s is None else 1 / s, scale_covar=s is None,
+        res = lm.fit(y, pars, x=x, weights=None if s is None else 1 / s,
+                     scale_covar=(s is None) if scale_errors is None else bool(scale_errors),
                      nan_policy="raise", max_nfev=20000,
                      fit_kws={"ftol": 1e-14, "xtol": 1e-14})  # tight: NIST StRD needs it (tests/test_nist.py)
     p = np.array([res.params[nm].value for nm in names])
-    errors = np.array([res.params[nm].stderr or 0.0 for nm in names], float)
+    # a missing standard error is unknown, not zero: NaN, shown blank and warned about
+    errors = np.array([math.nan if res.params[nm].stderr is None else res.params[nm].stderr for nm in names], float)
     errors[[i for i, nm in enumerate(names) if nm in fixed]] = 0.0
     cov = res.covar if res.covar is not None else np.full((k, k), np.nan)
     resid = y - f(x, *p)
@@ -287,6 +357,7 @@ def fit(name, x, y, yerr=None, order=2, p0=None, fixed=None, bounds=None,
         return stats.t.ppf((1 + level) / 2, dof) * np.sqrt(_var(xx) + ss_res / dof)
 
     return {
+        **param_stats(names, p, errors, fixed, dof, bool(res.success), str(res.message)),
         "name": name, "formula": formula, "params": names, "fixed": sorted(fixed),
         "values": [float(v) for v in p], "errors": [float(v) for v in errors],
         "N": len(x), "dof": dof, "R2": r2, "AdjR2": 1 - (1 - r2) * (len(x) - 1) / dof,
@@ -301,10 +372,13 @@ def fit(name, x, y, yerr=None, order=2, p0=None, fixed=None, bounds=None,
 def fit_report(r, dataset=""):
     lines = [f"{r['name']} fit  {dataset}".rstrip(), f"  {r['formula']}"]
     for n, v, e in zip(r["params"], r["values"], r["errors"]):
-        lines.append(f"  {n:>6} = {v:.6g}" + ("  (fixed)" if n in r.get("fixed", []) else f" ± {e:.3g}"))
+        lines.append(f"  {n:>6} = {v:.6g}" + ("  (fixed)" if n in r.get("fixed", []) else
+                                              f" ± {e:.3g}" if math.isfinite(e) else "  (no standard error)"))
     lines.append(f"  N = {r['N']}   R² = {r['R2']:.6f}   Adj. R² = {r['AdjR2']:.6f}   "
                  f"Reduced χ² = {r['RedChi2']:.4g}")
     if "AIC" in r:
-        lines.append(f"  AIC = {r['AIC']:.5g}   BIC = {r['BIC']:.5g}"
-                     + ("" if r.get("converged", True) else f"   ⚠ not converged: {r['message']}"))
+        lines.append(f"  AIC = {r['AIC']:.5g}   BIC = {r['BIC']:.5g}")
+    for w in r.get("warnings", []) if "warnings" in r else (
+            [] if r.get("converged", True) else [f"the fit did not converge ({r.get('message', '')})"]):
+        lines.append(f"  ⚠ {w}")
     return "\n".join(lines)

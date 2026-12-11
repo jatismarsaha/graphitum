@@ -6,7 +6,7 @@ import lmfit
 import numpy as np
 from scipy import stats
 
-from .fitting import fit, model
+from .fitting import fit, model, param_stats
 
 
 def _clean(d):
@@ -57,7 +57,8 @@ def global_fit(name, datasets, shared, order=2, expr=None, params=None):
         res = lmfit.minimize(resid, pars, max_nfev=50000)
 
     def err(k):
-        return float(res.params[k].stderr or 0.0)
+        e = res.params[k].stderr  # missing = unknown (NaN), never 0
+        return math.nan if e is None else float(e)
 
     r2 = []
     for i, (x, y, _) in enumerate(data):
@@ -93,6 +94,7 @@ def fit_robust(name, x, y, order=2, loss="soft_l1", **kw):
         errs = np.full(len(p), np.nan)
     ss_tot = float(np.sum((ys - ys.mean()) ** 2))
     out = dict(first)
+    out.update(param_stats(names, p, errs, first["fixed"], dof, bool(sol.success), str(sol.message)))
     out.update(name=f"{name} (robust, {loss})", values=[float(v) for v in p], errors=[float(v) for v in errs],
                R2=1 - float(np.sum(resid ** 2)) / ss_tot if ss_tot else math.nan, residuals=resid, x=xs,
                func=lambda xx: f(np.asarray(xx, float), *p), outliers=int(np.sum(np.abs(resid) > 3 * scale)))
@@ -142,7 +144,8 @@ def fit_odr(name, x, y, xerr=None, yerr=None, order=2, expr=None, params=None):
         errs = np.full(k, np.nan)
     resid = y - f(x, *p)
     ss_tot = float(np.sum((y - y.mean()) ** 2))
-    return {"name": f"{name} (ODR)", "formula": formula, "params": names, "fixed": [],
+    return {**param_stats(names, p, errs, [], dof, bool(sol.success), str(sol.message)),
+            "name": f"{name} (ODR)", "formula": formula, "params": names, "fixed": [],
             "values": [float(v) for v in p], "errors": [float(v) for v in errs], "N": len(x),
             "dof": dof, "R2": 1 - float(np.sum(resid ** 2)) / ss_tot if ss_tot else math.nan,
             "AdjR2": math.nan, "RedChi2": chi2 / dof, "RSS": float(np.sum(resid ** 2)),

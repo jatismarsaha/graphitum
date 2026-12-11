@@ -62,10 +62,15 @@ class FitDialog(QDialog):
         self.method.addItems(["Least squares (Levenberg-Marquardt)", "Robust (ignore outliers)",
                               "Orthogonal distance (errors in X and Y)"])
         lay.addWidget(self.method)
-        for w in (self.in_view, self.band, self.pred, self.resid):
+        self.weight = QCheckBox("Weight by the error column (1/σ²), when the data has one")
+        self.weight.setChecked(True)
+        self.scale = QComboBox()
+        self.scale.addItems(["Scale errors with sqrt(reduced χ²): only when unweighted",
+                             "Scale errors with sqrt(reduced χ²): always", "Scale errors with sqrt(reduced χ²): never"])
+        for w in (self.in_view, self.band, self.pred, self.resid, self.weight, self.scale):
             lay.addWidget(w)
-        lay.addWidget(QLabel("Error bars on the data, when present, weight the fit (1/σ²). "
-                             "The report gives R², reduced χ², AIC and BIC."))
+        lay.addWidget(QLabel("The report gives standard errors, 95% intervals, t values, R², reduced χ², "
+                             "AIC and BIC, and warns about poorly determined parameters."))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Fit")
         bb.accepted.connect(self.accept)
@@ -89,6 +94,10 @@ class FitDialog(QDialog):
             self.func.setCurrentText(keep)
         self.func.blockSignals(False)
         self.fill()
+
+    def scale_choice(self):
+        """None = automatic (scale only when unweighted), True = always, False = never."""
+        return [None, True, False][self.scale.currentIndex()]
 
     def opts(self):
         return {"order": self.order.value(), "expr": self.expr.text(), "params": self.pnames.text().split(",")}

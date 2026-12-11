@@ -1,10 +1,13 @@
 """Small forms built from a field list."""
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QSpinBox
+from PySide6.QtGui import QFontDatabase
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit,
+                               QPlainTextEdit, QSpinBox)
 
 
 def ask(parent, title, fields):
     """fields: [(key, label, default)]. A bool gives a checkbox, a list a drop-down (first item
-    selected), an int a spin box, anything else a text box. Returns {key: value} or None."""
+    selected), an int a spin box, a 1-tuple (text,) a read-only preview, anything else a text box.
+    Returns {key: value} or None."""
     d = QDialog(parent)
     d.setWindowTitle(title)
     f = QFormLayout(d)
@@ -20,6 +23,12 @@ def ask(parent, title, fields):
             w = QSpinBox()
             w.setRange(-10 ** 9, 10 ** 9)
             w.setValue(default)
+        elif isinstance(default, tuple):
+            w = QPlainTextEdit(str(default[0]))
+            w.setReadOnly(True)
+            w.setLineWrapMode(QPlainTextEdit.NoWrap)
+            w.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+            w.setMinimumSize(560, 220)
         else:
             w = QLineEdit("" if default is None else str(default))
         widgets[key] = w
@@ -38,6 +47,8 @@ def ask(parent, title, fields):
             out[key] = w.currentText()
         elif isinstance(w, QSpinBox):
             out[key] = w.value()
+        elif isinstance(w, QPlainTextEdit):
+            continue
         else:
             out[key] = w.text()
     return out
