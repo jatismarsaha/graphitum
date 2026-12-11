@@ -1,5 +1,7 @@
 """Properties inspector: live settings for the active graph (graph, axes, each plot)
 or workbook (each column). Every edit is undoable and redraws immediately."""
+import math
+
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox,
                                QLabel, QLineEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
@@ -47,8 +49,13 @@ class Inspector(QScrollArea):
         self._spin(f, "Font size", g, "font", 6, 32)
         self._combo(f, "Tick direction", g, "ticks", ["in", "out", "inout"])
         self._check(f, "Minor ticks", g, "minor", default=True)
+        self._dspin(f, "Tick length (pt)", g, "tick_len", 3.5)
+        self._dspin(f, "Tick width (pt)", g, "tick_width", 0.8)
+        self._dspin(f, "Axis line width (pt)", g, "axis_width", 1.2)
+        self._combo(f, "Top and right axes", g, "frame", plotting.FRAMES)
         self._check(f, "Grid lines", g, "grid")
         self._combo(f, "Legend", g, "legend_loc", plotting.LEGEND_LOCS)
+        self._check(f, "Legend frame", g, "legend_frame")
         self._combo(f, "Layout", g, "layout", plotting.LAYOUTS)
         self._combo(f, "Coordinates", g, "type", ["cartesian", "polar"])
         self._dspin(f, "Waterfall offset", g, "offset")
@@ -61,10 +68,15 @@ class Inspector(QScrollArea):
             box = QGroupBox(label)
             f = QFormLayout(box)
             cfg = g.setdefault(key, {})
-            self._line(f, "Title", cfg, "title", placeholder="from column (LaTeX: $...$)")
+            self._line(f, "Title", cfg, "title", placeholder=r"from column; cm\+(-1), \g(m)m or $...$")
             self._num(f, "From", cfg, "min")
             self._num(f, "To", cfg, "max")
             self._combo(f, "Scale", cfg, "scale", plotting.SCALES, default=plotting.axis_scale(cfg))
+            self._check(f, "Reverse", cfg, "reverse")
+            self._num(f, "Major tick every", cfg, "step")
+            self._num(f, "Minor ticks between", cfg, "minor_n")
+            self._combo(f, "Tick labels", cfg, "format", plotting.TICK_FORMATS)
+            self._num(f, "Decimal places", cfg, "decimals")
             if key == "y":
                 self._break(f, cfg)
             lay.addWidget(box)
@@ -91,6 +103,13 @@ class Inspector(QScrollArea):
             self._check(f, "Hollow symbol", p, "hollow")
             self._combo(f, "Line style", p, "linestyle", list(plotting.LINESTYLES))
             self._dspin(f, "Line width", p, "linewidth", 1.5)
+            if p.get("yerr") or p.get("xerr"):
+                self._dspin(f, "Error bar cap size", p, "capsize", 2.0 if p.get("kind") == "grouped column" else 3.0)
+                self._dspin(f, "Error bar line width", p, "errwidth", 1.0)
+            if "matrix" in p or p.get("kind") in ("contour", "heatmap", "color map"):
+                self._num(f, "Contour levels", p, "levels")
+                self._num(f, "Colour scale from", p, "zmin")
+                self._num(f, "Colour scale to", p, "zmax")
             self.plot_boxes.append(box)
             rm = QPushButton("Remove from graph")
             rm.clicked.connect(lambda checked=False, i=k: self._remove(gv, i))
@@ -138,7 +157,9 @@ class Inspector(QScrollArea):
     def _num(self, f, label, d, key):
         e = QLineEdit("" if d.get(key) is None else f"{d[key]:g}")
         e.setPlaceholderText("auto")
-        e.editingFinished.connect(lambda: self._set(d, key, num_or_none(e.text())))
+        # inf/nan read as numbers but are not JSON-safe: treat them as empty (auto)
+        e.editingFinished.connect(lambda: self._set(d, key, (lambda v: v if v is not None and math.isfinite(v)
+                                                            else None)(num_or_none(e.text()))))
         f.addRow(label, e)
 
     def _spin(self, f, label, d, key, lo, hi):

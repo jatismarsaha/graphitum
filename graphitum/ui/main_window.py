@@ -218,6 +218,8 @@ class MainWindow(QMainWindow):
         add(m, "Extract Plots to Separate Graphs", self.extract_plots)
         add(m, "Save Graph as Template...", self.save_template)
         add(m, "Apply Template...", self.apply_template)
+        add(m, "Export Template File...", self.export_template)
+        add(m, "Import Template File...", self.import_template)
 
         m = mb.addMenu("&Analysis")
         mm = m.addMenu("Mathematics")
@@ -758,20 +760,34 @@ class MainWindow(QMainWindow):
             cur = sub.widget() if sub else None
             view = cur if isinstance(cur, LayoutView) else self.need(GraphView)
         path, flt = QFileDialog.getSaveFileName(self, "Export", view.name, plotting.EXPORT_FILTER)
-        if path:
-            self.export_view(view, path, 600 if "600" in flt else 300)
+        if not path:
+            return
+        fields = [("dpi", "Resolution (dpi)", 600 if "600" in flt else 300)]
+        if not isinstance(view, LayoutView):  # a page's size is set in the composer
+            preset = plotting.FIGURE_SIZES.get(view.spec.get("size") or "")
+            fields.append(("size", "Size, e.g. 8.9 x 6.5 cm, 1050 x 780 px (blank: as on screen)",
+                           f"{preset[0]:g} x {preset[1]:g} in" if preset else ""))
+        r = ask(self, "Export", fields)
+        if r is None:
+            return
+        if not 50 <= r["dpi"] <= 2400:
+            raise UserError("Choose a resolution between 50 and 2400 dpi.")
+        try:
+            size = plotting.size_inches(r["size"], r["dpi"]) if r.get("size", "").strip() else None
+        except ValueError as ex:
+            raise UserError(str(ex)) from None
+        self.export_view(view, path, r["dpi"], size)
 
-    def export_view(self, view, path, dpi=300):
+    def export_view(self, view, path, dpi=300, size=None):
+        """size: (width, height) in inches; default the graph's export size preset. Those exports are exactly that
+        size. 'Screen (fit window)' saves the window as drawn, cropped to its content, so its size follows the window."""
         if isinstance(view, LayoutView):
             view.savefig(path, dpi)
-        elif plotting.FIGURE_SIZES.get(view.spec.get("size") or ""):
-            from matplotlib.figure import Figure
-            fig = Figure(figsize=plotting.FIGURE_SIZES[view.spec["size"]])
-            spec = dict(view.spec, font=min(float(view.spec.get("font", 11)), 9))  # journal text size
-            plotting.render_graph(fig, spec, self.books, self.matrices)
-            fig.savefig(path, dpi=dpi)
+        elif size or plotting.FIGURE_SIZES.get(view.spec.get("size") or ""):
+            plotting.export_graph(view.spec, self.books, path, dpi,
+                                  size or plotting.FIGURE_SIZES[view.spec["size"]], self.matrices)
         else:
-            view.fig.savefig(path, dpi=dpi, bbox_inches="tight")
+            plotting.save_figure(view.fig, path, dpi, bbox_inches="tight")
         self.say(f"Exported {view.name} to {path}" + ("" if path.lower().endswith((".svg", ".pdf", ".eps"))
                                                       else f" at {dpi} dpi"))
 
@@ -991,6 +1007,9 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------- plotting
     def plot_specs(self, v, cols, kind, double_y=False):
+        """Plot entries for the selected columns. double_y: the first Y goes on the left axis and every other Y on
+        the right axis (change any plot's axis in the Properties panel); the right axis takes the colour of its
+        first curve and its legend entries end in (R)."""
         if kind in plotting.DISTRIBUTION_KINDS:  # distributions: every selected numeric column is a group
             ys = [c for c in cols if c.role not in ("Label", "Disregard", "yErr", "xErr")] or                  [c for c in v.wb.columns if c.role == "Y"]
             return [{"book": v.wb.name, "sheet": v.wb.sheet.name, "y": y.name, "x": None, "kind": kind}
@@ -1142,6 +1161,35 @@ class MainWindow(QMainWindow):
             g.render()
             self.props.refresh()
             self.touch()
+
+    def export_template(self):
+        g = self.need(GraphView)
+        path, _ = QFileDialog.getSaveFileName(self, "Export Template", g.name, "Graph template (*.json)")
+        if path:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(plotting.style_of(g.spec), fh, indent=1)
+            os.replace(tmp, path)
+            self.say(f"Template from {g.name} saved to {path}")
+
+    def import_template(self):
+        """Copy a template file (e.g. from a colleague) into the templates folder, ready for Apply Template."""
+        path, _ = QFileDialog.getOpenFileName(self, "Import Template", "", "Graph template (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as fh:
+                t = json.load(fh)
+            plotting.apply_style(plotting.new_graph("check", []), t)  # raises on anything but a style object
+        except (OSError, ValueError, TypeError, AttributeError) as ex:
+            raise UserError(f"{os.path.basename(path)} is not a Graphitum graph template: {ex}") from None
+        os.makedirs(TEMPLATE_DIR, exist_ok=True)
+        name = os.path.splitext(os.path.basename(path))[0]
+        dest = os.path.join(TEMPLATE_DIR, name + ".json")
+        with open(dest + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump(t, fh, indent=1)
+        os.replace(dest + ".tmp", dest)
+        self.say(f"Template '{name}' imported: use Graph → Apply Template.")
 
     # ---------------------------------------------------------- matrices
     def new_matrix_dialog(self):
