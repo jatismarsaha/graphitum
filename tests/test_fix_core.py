@@ -117,3 +117,118 @@ def test_set_column_values_row_range():
     assert c.values == [-1.0, 200.0, 3.0, 4.0]
     with pytest.raises(ValueError):
         set_column_values(s, c, "A", row_from=4, row_to=2)
+
+
+# -- #5 messy text import
+def imp(name, **kw):
+    return core.import_file(os.path.join(DATA, name), **kw)
+
+
+def meta(wb):
+    return [(c.long_name, c.units) for c in wb.columns]
+
+
+def test_comment_lines_skipped_and_cp1252_decoded():
+    wb = imp("messy_comments.txt")
+    assert meta(wb) == [("Angle (deg)", ""), ("Counts (cps)", ""), ("Temp (°C)", "")]
+    assert wb.nrows() == 8 and wb.columns[0].values[:2] == [10.0, 10.5]
+
+
+def test_metadata_block_and_blank_line_skipped():
+    wb = imp("messy_metadata.txt")
+    assert meta(wb) == [("Wavelength (nm)", ""), ("Abs", "")]
+    assert wb.columns[0].values == [400.0, 410.0, 420.0, 430.0, 440.0, 450.0]
+
+
+def test_semicolon_and_decimal_comma():
+    wb = imp("messy_decimal_comma.csv")
+    assert meta(wb)[1:] == [("Voltage (V)", ""), ("Current (A)", "")]
+    assert wb.columns[0].values == ["A", "A", "B", "B"]
+    assert wb.columns[1].values == [0.1, 0.2, 0.3, 0.4]
+    assert wb.columns[2].values == [1.5e-3, 2.5e-3, 3.5e-3, "n.a."]  # mixed column still converts
+    assert imp("messy_decimal_comma.csv", decimal=".").columns[1].values[0] == "0,1"
+
+
+def test_names_and_units_rows_with_missing_values():
+    wb = imp("messy_units_missing.txt")
+    assert meta(wb) == [("Time", "s"), ("Temp", "C")]
+    assert wb.columns[1].values == [25.1, None, 26.0, "--", 27.1]  # pandas reads N/A as missing
+
+
+def test_fixed_width_columns():
+    wb = imp("fixed_width.dat", widths="2,4,6")
+    assert [c.values for c in wb.columns] == [[1.0, 2, 3, 4, 5], [1.5, 3.0, 4.5, 6.0, 7.5],
+                                              [-100.0, -200, -300, -400, -500]]
+    with pytest.raises(ValueError, match="whole numbers"):
+        imp("fixed_width.dat", widths="2,x")
+
+
+def test_date_time_column_becomes_day_numbers():
+    wb = imp("datetime.txt")
+    d = wb.columns[0]
+    assert "1970" in d.comments and not d.text
+    t0 = (np.datetime64("2024-02-01T10:00:00.500") - np.datetime64("1970-01-01")) / np.timedelta64(1, "D")
+    assert d.data[0] == pytest.approx(t0) and d.data[1] - d.data[0] == pytest.approx(1 + 10 / 86400)
+    assert wb.columns[1].values == [0.0, 1.5, 3.0, 4.5]
+
+
+def test_encoding_option_and_preview(tmp_path):
+    p = tmp_path / "u.txt"
+    p.write_bytes("T (°C)\tV\n1\t2\n3\t4\n".encode("utf-8"))
+    assert core.import_file(str(p)).columns[0].long_name == "T (°C)"
+    assert core.import_file(str(p), encoding="latin-1").columns[0].long_name == "T (Â°C)"
+    with pytest.raises(ValueError, match="cannot be read"):
+        core.import_file(str(p), encoding="ascii")
+    text = core.io.preview(os.path.join(DATA, "messy_comments.txt"), lines=3)
+    assert text.splitlines() == ["# Instrument: diffractometer", "# Date: 2025-03-04 08:15", "# Operator: test"]
+
+
+# -- dialogs
+@pytest.fixture
+def qapp():
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def test_import_options_dialog_passes_new_options(qapp, monkeypatch):
+    from graphitum.ui import main_window as pw
+    w = pw.MainWindow()
+    path = os.path.join(DATA, "messy_decimal_comma.csv")
+    seen = {}
+
+    def fake_ask(parent, title, fields):
+        seen.update({k: d for k, _, d in fields})
+        out = {k: (d[0] if isinstance(d, list) else d) for k, _, d in fields}
+        return dict(out, decimal=",", delimiter="semicolon")
+    monkeypatch.setattr(pw, "ask", fake_ask)
+    monkeypatch.setattr(pw.QFileDialog, "getOpenFileNames", lambda *a, **k: ([path], ""))
+    monkeypatch.setattr(pw.QMessageBox, "critical", lambda *a, **k: pytest.fail(str(a)))
+    w.import_dialog(options=True)
+    assert "Sample;Voltage" in seen["preview"][0]
+    v = [x for x in w.views if isinstance(x, pw.BookView)][-1]
+    assert v.wb.columns[1].values == [0.1, 0.2, 0.3, 0.4]
+    w.dirty = False
+    w.close()
+
+
+def test_set_column_values_dialog_row_range(qapp, monkeypatch):
+    from graphitum.ui import main_window as pw
+    w = pw.MainWindow()
+    v = w.views[0]
+    v.paste("1\t0\n2\t0\n3\t0\n4\t0")
+    v.selectColumn(1)
+    monkeypatch.setattr(pw, "ask", lambda p, t, f: {"expr": "Col(A)*10", "row_from": 2, "row_to": 3})
+    w.set_values_dialog()
+    assert v.wb.columns[1].values == [0.0, 20.0, 30.0, 0.0]
+    w.dirty = False
+    w.close()
+
+
+# -- #13 units already in brackets
+def test_label_keeps_existing_brackets():
+    c = core.Column("A", long_name="Time", units="(sec)")
+    assert c.label() == "Time (sec)"
+    c.units = "[a.u.]"
+    assert c.label() == "Time [a.u.]"
+    c.units = "mA"
+    assert c.label() == "Time (mA)"

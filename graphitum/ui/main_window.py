@@ -723,12 +723,16 @@ class MainWindow(QMainWindow):
         opts = {}
         if paths and options:
             r = ask(self, "Import Options", [
+                ("preview", f"First lines of {os.path.basename(paths[0])}", (core.io.preview(paths[0]),)),
                 ("delimiter", "Delimiter", ["auto", "comma", "tab", "semicolon", "space / whitespace", "pipe"]),
+                ("decimal", "Decimal separator", ["auto", ".", ","]),
+                ("encoding", "Encoding", list(core.io.ENCODINGS)),
+                ("widths", "Fixed column widths (e.g. 3,5,5; blank = none)", ""),
                 ("skip", "Skip lines at the top", 0),
                 ("header_rows", "Header rows (names, units, comments)", ["auto", "0", "1", "2", "3"])])
             if r is None:
                 return
-            opts = r
+            opts = {k: v for k, v in r.items() if k != "preview"}
         for p in paths:
             self.import_file(p, **opts)
 

@@ -4,7 +4,9 @@ Leading text-only rows become Long Name / Units / Comments, the way instrument
 software and spreadsheets usually write them.
 """
 import csv
+import io
 import os
+import re
 
 import numpy as np
 import pandas as pd
@@ -17,7 +19,69 @@ IMPORT_FILTER = ("Data (*.csv *.tsv *.txt *.dat *.xlsx *.xls *.json *.mat *.nc *
 EXPORT_FILTER = "CSV (*.csv);;Tab separated (*.tsv);;Text (*.txt);;Excel (*.xlsx);;JSON (*.json)"
 
 
-def _sniff(lines):
+ENCODINGS = ("auto", "utf-8", "utf-8-sig", "cp1252", "latin-1", "utf-16", "shift_jis", "gbk")
+_COMMENT = ("#", "%", "!", "//")
+_NUMISH = re.compile(r"[-+]?\.?\d[\d.:/eE+-]*$")  # numbers, dates and times
+
+
+def read_text(path, encoding="auto"):
+    """File text. 'auto' tries UTF-8, then Windows-1252, then Latin-1 (which never fails),
+    so instrument files with a degree sign or umlaut keep their characters."""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    if encoding != "auto":
+        try:
+            return raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError) as ex:
+            raise ValueError(f"the file cannot be read as {encoding}: {ex}") from ex
+    for enc in ("utf-8-sig", "cp1252"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            pass
+    return raw.decode("latin-1")
+
+
+def preview(path, lines=30, encoding="auto"):
+    """The first lines of a text file, as the import options dialog shows them."""
+    try:
+        return "\n".join(read_text(path, encoding).splitlines()[:lines])
+    except (OSError, ValueError) as ex:
+        return f"(no preview: {ex})"
+
+
+def _tokens(line):
+    """Cell-like pieces of a line, or None for a comment line."""
+    if line.lstrip().startswith(_COMMENT):
+        return None
+    return [t.strip("\"'") for t in re.split(r"[\s;,|]+", line.strip()) if t.strip("\"'")]
+
+
+def _is_data(tokens):
+    """A data row: at least half of its cells look like numbers, dates or times."""
+    return bool(tokens) and 2 * sum(bool(_NUMISH.match(t)) or is_num(t) for t in tokens) >= len(tokens)
+
+
+def _data_start(lines, first):
+    """Index of the first row of the numeric block: a data row followed by more data rows,
+    preferably all with the same number of cells (so a sentence with numbers in it is not data)."""
+    rows = [k for k in range(first, len(lines)) if lines[k].strip()]
+    toks = {k: _tokens(lines[k]) for k in rows}
+    for strict in (True, False):
+        for j, k in enumerate(rows):
+            block = [toks[m] for m in rows[j:j + 4]]
+            if all(map(_is_data, block)) and (not strict or len(block) > 1 and len({len(t) for t in block}) == 1):
+                return k
+    return rows[0] if rows else None
+
+
+def _delimiter(lines):
+    """The separator every data row uses the same number of times; None means whitespace.
+    Semicolon wins over comma, so decimal-comma files split correctly."""
+    for d in ("\t", ";", "|", ","):
+        counts = {ln.count(d) for ln in lines}
+        if len(counts) == 1 and counts != {0}:
+            return d
     try:
         return csv.Sniffer().sniff("\n".join(lines), delimiters=",\t;|").delimiter
     except csv.Error:
@@ -26,6 +90,13 @@ def _sniff(lines):
 
 def _split(line, delim):
     return next(csv.reader([line], delimiter=delim, skipinitialspace=True)) if delim else line.split()
+
+
+def _header_cells(line, delim, ncol):
+    if delim:
+        return _split(line, delim)
+    cells = re.split(r"\t|\s{2,}", line.strip())  # "Two-theta (deg)  Intensity (cps)"
+    return cells if len(cells) == ncol else line.split()
 
 
 def _header_count(rows, limit=3):
@@ -39,14 +110,37 @@ def _header_count(rows, limit=3):
     return n
 
 
-def _fill(wb, df, headers):
+def _dates(s):
+    """Days since 1970-01-01 (the usual plotting date number) if every cell is a date-time."""
+    v = s.dropna().astype(str).str.strip()
+    v = v[v != ""]
+    if v.empty or not v.head(20).map(lambda t: bool(_NUMISH.match(t.split()[0]))).all():
+        return None
+    dayfirst = bool(re.match(r"\d{1,2}\.\d{1,2}\.\d{2,4}", v.iloc[0]))  # 25.01.2004
+    try:
+        t = pd.to_datetime(s, errors="coerce", dayfirst=dayfirst, format="mixed")
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if t[v.index].isna().any():
+        return None
+    return ((t - pd.Timestamp("1970-01-01")) / pd.Timedelta(days=1)).to_numpy(dtype=float, na_value=np.nan)
+
+
+def _fill(wb, df, headers, decimal="."):
     ws = wb.sheet
     ws.columns = []
     for j in range(df.shape[1]):
         c = ws.add_column("X" if j == 0 else "Y")
         s = df.iloc[:, j]
         num = pd.to_numeric(s, errors="coerce")
-        c.data = num.to_numpy(dtype=float, na_value=np.nan, copy=True)  # pandas 3 returns a read-only view
+        if decimal == "," and not pd.api.types.is_numeric_dtype(s):  # mixed columns stay text in pandas
+            num = num.fillna(pd.to_numeric(s.astype(str).str.replace(",", ".", regex=False), errors="coerce"))
+        when = _dates(s) if num.isna().all() and not pd.api.types.is_numeric_dtype(s) else None
+        if when is not None:
+            c.data, num = when, pd.Series(when)
+            c.comments = "date-time as days since 1970-01-01"
+        else:
+            c.data = num.to_numpy(dtype=float, na_value=np.nan, copy=True)  # pandas 3 returns a read-only view
         if not pd.api.types.is_numeric_dtype(s):  # object or pandas' string dtype
             txt = s.astype(str).str.strip()
             mask = (num.isna() & s.notna() & (txt != "") & (txt != "nan")).to_numpy()
@@ -63,8 +157,15 @@ def _fill(wb, df, headers):
     return wb
 
 
-def import_file(path, name=None, delimiter="auto", skip=0, header_rows="auto"):
-    """Read a data file into a new Workbook. header_rows: 'auto' or 0-3."""
+def import_file(path, name=None, delimiter="auto", skip=0, header_rows="auto", decimal="auto",
+                encoding="auto", widths=None):
+    """Read a data file into a new Workbook.
+
+    Text files: comment and metadata lines above the numeric block are skipped, and up to three
+    lines right above it become Long Name / Units / Comments. header_rows: 'auto' or 0-3 lines
+    after `skip`. decimal: 'auto', '.' or ','. encoding: 'auto' or a codec name. widths: column
+    widths in characters ("3,5,5" or a list) for fixed-width files without separators.
+    Columns of dates or times become numbers: days since 1970-01-01, noted in Comments."""
     name = name or os.path.splitext(os.path.basename(path))[0] or "Data"
     ext = os.path.splitext(path)[1].lower()
     from . import io_formats
@@ -93,35 +194,59 @@ def import_file(path, name=None, delimiter="auto", skip=0, header_rows="auto"):
         rows = raw.head(4).astype(object).values.tolist()
         nh = _header_count(rows) if header_rows == "auto" else int(header_rows)
         return _fill(wb, raw.iloc[nh:].reset_index(drop=True), rows[:nh])
-    with open(path, encoding="utf-8-sig", errors="replace") as fh:
-        head = []
-        for k, line in enumerate(fh):
-            if k >= skip and line.strip():
-                head.append(line.rstrip("\r\n"))
-            if len(head) >= 60:
-                break
-    if not head:
+    text = read_text(path, encoding)
+    pieces = text.split("\n", 2000)  # the layout is worked out from the top of the file
+    lines = [ln.rstrip("\r") for ln in pieces[:2000]]
+    if widths:
+        try:
+            widths = [int(w) for w in re.split(r"[,;\s]+", str(widths).strip(" []")) if w]
+        except ValueError:
+            raise ValueError(f"column widths must be whole numbers such as 3,5,5 (got {widths!r})") from None
+    widths = widths or None
+    if header_rows == "auto":
+        start = _data_start(lines, skip)
+        hdr_at = []
+    else:
+        rows = [k for k in range(skip, len(lines)) if lines[k].strip()]
+        nh = int(header_rows)
+        start, hdr_at = (rows[nh] if len(rows) > nh else None), rows[:nh]
+    if start is None:
         raise ValueError("the file has no data")
-    delim = _sniff(head) if delimiter == "auto" else DELIMITERS.get(delimiter, delimiter)
-    rows = [_split(h, delim) for h in head]
-    nh = _header_count(rows) if header_rows == "auto" else int(header_rows)
-    ncol = max(len(r) for r in rows)
-    # physical lines to skip: the user's count, then the header rows plus any blank lines among them
-    skip_lines = seen = 0
-    with open(path, encoding="utf-8-sig", errors="replace") as fh:
-        for k, ln in enumerate(fh):
-            if k < skip:
-                continue
-            if seen == nh:
-                break
-            skip_lines += 1
-            seen += bool(ln.strip())
+    data = [ln for ln in lines[start:start + 50] if ln.strip() and not ln.lstrip().startswith(_COMMENT)]
+    if not data:
+        raise ValueError("the file has no data, only comment lines")
+    if widths:
+        edges = np.cumsum([0] + widths)
+        ncol, delim = len(widths), None
+
+        def cells(ln):
+            return [ln[a:b].strip() for a, b in zip(edges[:-1], edges[1:])]
+    else:
+        delim = _delimiter(data) if delimiter == "auto" else DELIMITERS.get(delimiter, delimiter)
+        ncol = max(len(_split(ln, delim)) for ln in data)
+
+        def cells(ln):
+            return _header_cells(ln, delim, ncol)
+    if header_rows == "auto":  # up to 3 lines right above the data with one cell per column
+        k = start - 1
+        while k >= skip and len(hdr_at) < 3 and lines[k].strip() and not lines[k].lstrip().startswith(_COMMENT) \
+                and len(cells(lines[k])) == ncol:
+            hdr_at.insert(0, k)
+            k -= 1
+    if decimal == "auto":
+        sample = "\n".join(data)
+        decimal = "," if delim != "," and re.search(r"\d,\d", sample) and not re.search(r"\d\.\d", sample) else "."
+    if decimal == delim:
+        raise ValueError("the decimal separator and the column delimiter are both commas")
+    body = io.StringIO(text[sum(len(p) + 1 for p in pieces[:start]):])
     # pandas infers types: numeric columns load as float directly, mixed ones as text
-    df = pd.read_csv(path, sep=delim if delim else r"\s+", header=None, names=range(ncol),
-                     skiprows=skip + skip_lines, skip_blank_lines=True, encoding="utf-8-sig",
-                     encoding_errors="replace", skipinitialspace=bool(delim), on_bad_lines="skip",
-                     engine="c")
-    return _fill(wb, df, rows[:nh])
+    if widths:
+        df = pd.read_fwf(body, widths=widths, header=None, names=range(ncol), decimal=decimal)
+    else:
+        df = pd.read_csv(body, sep=delim if delim else r"\s+", header=None, names=range(ncol),
+                         skip_blank_lines=True, skipinitialspace=bool(delim), on_bad_lines="skip",
+                         engine="c", decimal=decimal)
+    return _fill(wb, df, [cells(lines[k]) for k in hdr_at], decimal)
 
 
 def sheet_frame(sheet):
