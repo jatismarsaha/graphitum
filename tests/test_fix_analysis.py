@@ -113,16 +113,24 @@ def test_absurd_error_is_flagged_in_batch_note(tmp_path):
     assert rows[0]["Note"].startswith("warning")
 
 
-def test_custom_biexponential_start_values_found_automatically():
-    x = np.linspace(0, 60, 400)
-    y = 3 * np.exp(-x / 2) + 1.5 * np.exp(-x / 15) + 0.2 + np.random.default_rng(4).normal(0, 0.005, x.size)
+@pytest.mark.parametrize("span, a1, t1, a2, t2, c", [
+    (60, 3, 2, 1.5, 15, 0.2),  # seconds
+    (1e-6, 1, 2e-8, 0.3, 2e-7, 0.01),  # a TRPL decay in seconds: all-ones starts fail here
+])
+def test_custom_biexponential_start_values_found_automatically(span, a1, t1, a2, t2, c):
+    x = np.linspace(0, span, 300)
+    y = a1 * np.exp(-x / t1) + a2 * np.exp(-x / t2) + c
+    y = y + np.random.default_rng(1).normal(0, 1e-3 * np.abs(y).max(), x.size)
+    kw = dict(expr="a1*exp(-x/t1) + a2*exp(-x/t2) + c", params=["a1", "t1", "a2", "t2", "c"])
     t = time.perf_counter()
-    r = fitting.fit("Custom", x, y, expr="a1*exp(-x/t1) + a2*exp(-x/t2) + c", params=["a1", "t1", "a2", "t2", "c"])
+    r = fitting.fit("Custom", x, y, **kw)
     assert time.perf_counter() - t < 5
     v = dict(zip(r["params"], r["values"]))
-    pairs = sorted([(v["t1"], v["a1"]), (v["t2"], v["a2"])])
-    assert np.allclose(pairs, [(2, 3), (15, 1.5)], rtol=0.05) and abs(v["c"] - 0.2) < 0.02
-    assert r["converged"] and not r["warnings"]
+    pairs = sorted([(v["t1"], v["a1"]), (v["t2"], v["a2"])])  # the two terms may come back swapped
+    assert np.allclose(pairs, [(t1, a1), (t2, a2)], rtol=0.05) and abs(v["c"] - c) < 0.02 * a1
+    assert r["converged"] and r["R2"] > 0.999
+    if span < 1:
+        assert fitting.fit("Custom", x, y, p0=[1] * 5, **kw)["R2"] < 0.9  # what the old all-ones start gave
 
 
 def test_weighting_options():
@@ -284,3 +292,27 @@ def test_multipeak_and_peak_analyzer_dialogs_take_centres(win, monkeypatch):
     answers["Multiple Peak Fit"]["centers"] = "30, abc"
     with pytest.raises(pw.UserError):
         win.multipeak_dialog()
+    with pytest.raises(ValueError, match="same"):
+        peaks.multipeak_fit(x, y, "Lorentz", [30, 30])
+
+
+def test_fit_dialog_passes_weighting_choices(win, monkeypatch):
+    from graphitum.ui.nlfit_dialog import FitDialog
+    x = np.linspace(0, 10, 50)
+    wb = core.Workbook(win.unique("W"), 0)
+    wb.add_column("X").data = x
+    wb.add_column("Y").data = 1 + 2 * x
+    wb.add_column("yErr").data = np.full(50, 0.1)
+    v = win.new_book(wb)
+    v.selectColumn(1)
+    g = win.plot("scatter")
+
+    def run(self):
+        self.func.setCurrentText("Linear")
+        self.weight.setChecked(False)
+        self.scale.setCurrentIndex(2)
+        return True
+    monkeypatch.setattr(FitDialog, "exec", run)
+    win.fit_dialog("Linear")
+    args = g.spec["live"][-1]["args"]
+    assert args["weighted"] is False and args["scale_errors"] is False

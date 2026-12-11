@@ -171,10 +171,11 @@ def custom_model(expr, params):
     return f, params, lambda x, y: multistart(f, len(params), x, y), f"y = {expr}"
 
 
-def multistart(f, k, x, y, budget=0.8, seed=0):
+def multistart(f, k, x, y, starts=60, budget=3.0, seed=0):
     """Starting values for a formula with no built-in guess: short least-squares runs from all-ones
     and from random starts spread over many orders of magnitude (scaled to the data), keeping the
-    best. Bounded in time, and seeded so the same data always gives the same start."""
+    best. A fixed, seeded set of starts, so the same data always gives the same result; budget (s)
+    only caps a formula so slow that the starts cannot all run."""
     from scipy.optimize import least_squares
     x, y = np.asarray(x, float), np.asarray(y, float)
     if len(x) > 300:  # a few hundred points are enough to find the right basin
@@ -186,10 +187,10 @@ def multistart(f, k, x, y, budget=0.8, seed=0):
     rng = np.random.default_rng(seed)
     scales = np.array([1.0, float(np.ptp(x)) or 1.0, float(np.max(np.abs(y))) or 1.0])
     end = time.perf_counter() + budget
-    for n in range(400):
+    for n in range(starts):
         if n and time.perf_counter() > end:
             break
-        p0 = np.ones(k) if n == 0 else (np.where(rng.random(k) < 0.75, 1, -1) * 10 ** rng.uniform(-2, 2, k)
+        p0 = np.ones(k) if n == 0 else (np.where(rng.random(k) < 0.85, 1, -1) * 10 ** rng.uniform(-1.5, 1.5, k)
                                          * scales[rng.integers(0, 3, k)])
         try:
             with np.errstate(all="ignore"):

@@ -1499,11 +1499,13 @@ class MainWindow(QMainWindow):
             self.add_curve(g, xs, res["func"](xs, i), f"Global fit {i + 1}",
                            color=plotting.COLORS[(i + 1) % len(plotting.COLORS)])
         g.render()
+        def pm(v, e):
+            return f"{v:.6g} ± {e:.3g}" if math.isfinite(e) else f"{v:.6g} (no standard error)"
         lines = [f"Global {r['func']} fit of {len(data)} datasets ({res['formula']})",
-                 "  shared: " + ", ".join(f"{k} = {v:.6g} ± {e:.3g}" for k, (v, e) in res["shared"].items())]
+                 "  shared: " + ", ".join(f"{k} = {pm(v, e)}" for k, (v, e) in res["shared"].items())]
         for i, per in enumerate(res["per"]):
             lines.append(f"  dataset {i + 1} ({plots[i]['book']} {plots[i]['y']}): " +
-                         ", ".join(f"{k} = {v:.6g} ± {e:.3g}" for k, (v, e) in per.items()) + f", R² = {res['R2'][i]:.5f}")
+                         ", ".join(f"{k} = {pm(v, e)}" for k, (v, e) in per.items()) + f", R² = {res['R2'][i]:.5f}")
         lines.append(f"  reduced χ² = {res['RedChi2']:.4g}, AIC = {res['AIC']:.5g}")
         self.say("\n".join(lines))
         return res

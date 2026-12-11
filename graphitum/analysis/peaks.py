@@ -106,6 +106,8 @@ def multipeak_fit(x, y, shape="Gauss", centers=None, prominence=None, baseline="
     n = len(seeds)
     cs = np.array([c for c, _ in seeds])
     gaps = np.diff(cs)
+    if np.any(gaps <= 0):
+        raise ValueError("two of the given peak centres are the same; give each peak once")
     left = np.r_[np.inf, gaps]
     right = np.r_[gaps, np.inf]
     xm = float(xs.mean())
