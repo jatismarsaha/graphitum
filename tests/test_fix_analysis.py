@@ -215,3 +215,72 @@ def test_batch_plot_dpi(win, tmp_path):
     w100 = Image.open(out / "p.png").size[0]
     win.batch_plot(g, [str(tmp_path / "p.csv")], str(out), dpi=200)
     assert abs(Image.open(out / "p.png").size[0] / w100 - 2) < 0.05
+
+
+# ---------------------------------------------------------------- #9 multi-peak
+from graphitum.analysis import peaks  # noqa: E402
+
+
+def _report_case():
+    """The field report's spectrum: 4 Lorentzians (two close doublets) on a sloped baseline."""
+    rng = np.random.default_rng(2)
+    x = np.linspace(10, 80, 700)
+
+    def L(c, h, w):
+        return h / (1 + ((x - c) / w) ** 2)
+    y = L(30, 100, 0.6) + L(31.2, 60, 0.8) + L(50, 40, 0.5) + L(52, 25, 0.9) + 0.8 * (80 - x) + 20 + rng.normal(0, 1, x.size)
+    return x, y
+
+
+def test_multipeak_given_centres_linear_baseline_recovers_report_case():
+    x, y = _report_case()
+    r = peaks.multipeak_fit(x, y, "Lorentz", [30, 31.2, 50, 52], baseline="linear")
+    assert np.allclose([q["center"] for q in r["peaks"]], [30, 31.2, 50, 52], atol=0.05)
+    assert np.allclose([q["fwhm"] for q in r["peaks"]], [1.2, 1.6, 1.0, 1.8], rtol=0.1)
+    assert np.allclose([q["height"] for q in r["peaks"]], [100, 60, 40, 25], rtol=0.1)
+    assert np.allclose(r["baseline_coefs"], [84, -0.8], rtol=0.02) and r["R2"] > 0.998 and not r["warnings"]
+    for q in r["peaks"]:  # standard errors are finite, positive and of a sensible size
+        for k in ("center", "height", "fwhm", "area"):
+            assert 0 < q[k + "_err"] < 0.1 * abs(q[k]) + 0.05
+    # the centre error agrees with the scatter seen over repeated noise draws (delta method check)
+    cs = []
+    for seed in range(15):
+        rng = np.random.default_rng(100 + seed)
+        yy = y + rng.normal(0, 1, x.size)  # doubles the noise variance: sd scales by sqrt(2)
+        cs.append(peaks.multipeak_fit(x, yy, "Lorentz", [30, 31.2, 50, 52], baseline="linear")["peaks"][1]["center"])
+    sd = np.std(cs, ddof=1)
+    assert 0.4 < sd / (np.sqrt(2) * r["peaks"][1]["center_err"]) < 2.5
+
+
+def test_multipeak_quadratic_baseline_and_auto_finding_has_no_edge_artefact():
+    x, y = _report_case()
+    r = peaks.multipeak_fit(x, y, "Lorentz", baseline="quadratic")
+    cs = [q["center"] for q in r["peaks"]]
+    assert all(15 < c < 75 for c in cs) and any(abs(c - 50) < 0.1 for c in cs) and any(abs(c - 52) < 0.1 for c in cs)
+    for found in (peaks.find_peaks(x, y), peaks.find_peaks(x, 100 - y)):  # a falling edge or a rising one
+        assert all(15 < p["center"] < 75 for p in found)
+
+
+def test_multipeak_and_peak_analyzer_dialogs_take_centres(win, monkeypatch):
+    x, y = _report_case()
+    wb = core.Workbook(win.unique("Spec"), 0)
+    wb.add_column("X").data = x
+    wb.add_column("Y").data = y
+    v = win.new_book(wb)
+    v.selectColumn(1)
+    g = win.plot("line")
+    answers = {"Multiple Peak Fit": {"shape": "Lorentz", "baseline": "Linear", "prom": "", "centers": "30, 31.2, 50, 52",
+                                     "plot": f"{wb.name}  B"},
+               "Peak Analyzer": {"plot": f"{wb.name}  B", "baseline": "Polynomial", "lam": "1e5", "order": 1,
+                                 "prom": "", "centers": "30, 31.2, 50, 52", "shape": "Lorentz"}}
+    monkeypatch.setattr(pw, "ask", lambda parent, title, fields: answers[title])
+    res = win.multipeak_dialog()
+    assert np.allclose([q["center"] for q in res["peaks"]], [30, 31.2, 50, 52], atol=0.05)
+    sheet = next(b for b in reversed(list(win.books.values())) if b.name.startswith("Peaks"))
+    assert [c.long_name for c in sheet.columns][:3] == ["Peak", "Center", "Center error"]
+    win.activate(g.name)
+    pa = win.peak_analyzer()
+    assert np.allclose([q["center"] for q in pa["peaks"]], [30, 31.2, 50, 52], atol=0.1)
+    answers["Multiple Peak Fit"]["centers"] = "30, abc"
+    with pytest.raises(pw.UserError):
+        win.multipeak_dialog()

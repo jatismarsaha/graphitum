@@ -1561,6 +1561,7 @@ class MainWindow(QMainWindow):
             ("baseline", "2. Baseline", ["Asymmetric least squares", "Polynomial", "None"]),
             ("lam", "   ALS smoothness λ", "1e5"), ("order", "   Polynomial order", 1),
             ("prom", "3. Peak finding: minimum prominence (blank = auto)", ""),
+            ("centers", "   Or give centers, comma separated (optional)", ""),
             ("shape", "4. Peak shape", list(peaks.PEAK_SHAPES))])
         if not r:
             return
@@ -1573,7 +1574,7 @@ class MainWindow(QMainWindow):
             base = signal.baseline_poly(xs, ys, r["order"])
         else:
             base = np.zeros_like(ys)
-        res = peaks.multipeak_fit(xs, ys - base, r["shape"], None, num_or_none(r["prom"]))
+        res = peaks.multipeak_fit(xs, ys - base, r["shape"], self._centers(r.get("centers", "")), num_or_none(r["prom"]))
         self.snapshot(g)
         grid = np.linspace(res["xmin"], res["xmax"], 800)
         b_on_grid = np.interp(grid, xs, base)
@@ -1590,12 +1591,8 @@ class MainWindow(QMainWindow):
         pk = res["peaks"]
         total_area = sum(q["area"] for q in pk) or 1.0
         self.say(f"Peak Analyzer ({r['baseline']} baseline, {r['shape']} peaks) on {p['book']} "
-                 f"{yc.long_name or yc.name}: {len(pk)} peaks, R² = {res['R2']:.6f}\n" + "\n".join(
-                     f"  Peak {k + 1}: center = {q['center']:.6g}, height = {q['height']:.6g}, FWHM = {q['fwhm']:.4g}, "
-                     f"area = {q['area']:.6g} ({100 * q['area'] / total_area:.1f}%)" for k, q in enumerate(pk)))
-        self.results_book("Peaks", [("Peak", "Label", [str(k + 1) for k in range(len(pk))])] +
-                          [(h, "Y", [q[h.lower()] for q in pk]) for h in ("Center", "Height", "FWHM", "Area")] +
-                          [("Area %", "Y", [100 * q["area"] / total_area for q in pk])])
+                 f"{yc.long_name or yc.name}: {len(pk)} peaks, R² = {res['R2']:.6f}\n" + self._peak_lines(res))
+        self._peak_table(res, [("Area %", "Y", [100 * q["area"] / total_area for q in pk])])
         self.activate(g.name)
         return res
 
@@ -1661,29 +1658,58 @@ class MainWindow(QMainWindow):
         labels = [f"{q['book']}  {q['y']}" for q in g.data_plots()]
         r = ask(self, "Multiple Peak Fit", [
             ("shape", "Peak shape", list(peaks.PEAK_SHAPES)),
+            ("baseline", "Baseline, fitted with the peaks", ["Linear", "Constant", "Quadratic"]),
             ("prom", "Minimum prominence for peak finding (blank = auto)", ""),
             ("centers", "Or give centers, comma separated (optional)", ""), ("plot", "Dataset", labels)])
         if not r:
             return
         p = g.data_plots()[labels.index(r["plot"])]
         x, y, _, yc = plotting.plot_data(p, self.books)
-        centers = [num_or_none(c) for c in r["centers"].split(",") if num_or_none(c) is not None] or None
-        res = peaks.multipeak_fit(x, y, r["shape"], centers, num_or_none(r["prom"]))
+        res = peaks.multipeak_fit(x, y, r["shape"], self._centers(r["centers"]), num_or_none(r["prom"]),
+                                  r["baseline"].lower())
         self.snapshot(g)
         xs = np.linspace(res["xmin"], res["xmax"], 800)
         for k in range(len(res["peaks"])):
             self.add_curve(g, xs, res["component"](k, xs), f"Peak {k + 1}", "line",
                            plotting.COLORS[(k + 2) % len(plotting.COLORS)], "dash")
         self.add_curve(g, xs, res["total"](xs), f"{r['shape']} multi-peak fit")
+        if res["baseline_kind"] != "constant":
+            self.add_curve(g, xs, res["base"](xs), "Baseline", "line", "#777777", "dash")
         g.render()
         pk = res["peaks"]
+        base = " + ".join(f"{c:.6g}" + ("" if i == 0 else "*x" if i == 1 else f"*x^{i}")
+                          for i, c in enumerate(res["baseline_coefs"]))
         self.say(f"Multiple peak fit ({r['shape']}) of {p['book']} {yc.long_name or yc.name}: "
-                 f"{len(pk)} peaks, baseline = {res['baseline']:.6g}, R² = {res['R2']:.6f}\n" + "\n".join(
-                     f"  Peak {k + 1}: center = {q['center']:.6g}, height = {q['height']:.6g}, "
-                     f"FWHM = {q['fwhm']:.4g}, area = {q['area']:.6g}" for k, q in enumerate(pk)))
-        self.results_book("Peaks", [("Peak", "Label", [str(k + 1) for k in range(len(pk))])] +
-                          [(h, "Y", [q[h.lower()] for q in pk]) for h in ("Center", "Height", "FWHM", "Area")])
+                 f"{len(pk)} peaks, baseline = {base}, R² = {res['R2']:.6f}\n" + self._peak_lines(res))
+        self._peak_table(res)
         self.activate(g.name)
+        return res
+
+    @staticmethod
+    def _centers(text):
+        """Comma-separated starting centres, or None to find the peaks automatically."""
+        vals = [num_or_none(c) for c in text.split(",") if c.strip()]
+        if None in vals:
+            raise UserError("Write the peak centers as numbers separated by commas, e.g. 30, 31.2, 50.")
+        return vals or None
+
+    @staticmethod
+    def _peak_lines(res):
+        def pm(q, key, f):
+            e = q.get(key + "_err", math.nan)
+            return f"{q[key]:{f}}" + (f" ± {e:.2g}" if math.isfinite(e) else "")
+        return "\n".join(
+            f"  Peak {k + 1}: center = {pm(q, 'center', '.6g')}, height = {pm(q, 'height', '.6g')}, "
+            f"FWHM = {pm(q, 'fwhm', '.4g')}, area = {pm(q, 'area', '.6g')}" for k, q in enumerate(res["peaks"])) + \
+            "".join(f"\n  ⚠ {w}" for w in res.get("warnings", []))
+
+    def _peak_table(self, res, extra=()):
+        pk = res["peaks"]
+        cols = [("Peak", "Label", [str(k + 1) for k in range(len(pk))])]
+        for h in ("Center", "Height", "FWHM", "Area"):
+            cols += [(h, "Y", [q[h.lower()] for q in pk]),
+                     (f"{h} error", "yErr", [q.get(h.lower() + "_err", math.nan) for q in pk])]
+        return self.results_book("Peaks", cols + list(extra))
 
     # ---------------------------------------------------------- statistics
     def _stat_cols(self, minimum=1):
