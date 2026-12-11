@@ -9,7 +9,14 @@ Three short tutorials, then where everything is. To install the app, see the [RE
    against each Y.
 3. Click the graph. The **Properties** panel on the right changes the title, fonts, axis scales, grid and
    legend. Click a curve to change its colour, line or symbol.
-4. **File > Export Graph** (Ctrl+E) saves a PNG/TIFF at 300 or 600 dpi, or SVG, PDF or EPS for journals.
+4. **File > Export Graph** (Ctrl+E) saves a PNG, an LZW-compressed TIFF, or SVG, PDF or EPS with real,
+   editable text for journals. Choose any dpi and a size such as `8.9 x 6.5 cm` or `1050 x 780 px`; the file is
+   exactly that size, with lines and symbols scaled down for narrow figures. Left blank with the "Screen" export
+   size, the graph is saved as drawn in the window, cropped to its content, so its size follows the window.
+   Axis titles accept `$...$` math and the shorthand `cm\+(-1)` (superscript), `\-(2)` (subscript), `\g(m)` (Greek).
+   Graph templates (**Graph** menu) store only the look, never titles or ranges, and can be exported to a file to share.
+   **Plot > Double-Y Axis** puts the first Y on the left and the others on the right axis, coloured like its first curve;
+   their legend entries end in (R).
 
 Your own data: **File > Import Data** (Ctrl+I) for CSV, TXT, Excel, JSON, MATLAB, NetCDF, HDF5 or
 JCAMP-DX, or paste straight from Excel into a workbook. Select the columns, then choose a plot type

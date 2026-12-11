@@ -1,12 +1,67 @@
 """Draw a graph spec into a Matplotlib figure (or a sub-figure of a layout page)."""
+import io
 import math
+import os
+import re
 
 import matplotlib
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.layout_engine import LayoutEngine
+from matplotlib.ticker import AutoMinorLocator, EngFormatter, FuncFormatter, MultipleLocator, NullLocator
 
 from .graph import COLORS, PALETTES, LINESTYLES, MARKER_CYCLE, MARKERS, axis_scale
+
+# Letter -> Greek for the \g(...) escape (the usual Symbol-font letter correspondence)
+GREEK = dict(zip("abgdezhqiklmnxprstufcywGDQLXPSUFYW", "αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΥΦΨΩ"))
+_ESCAPE = re.compile(r"\\([+\-g])\(([^()$]*)\)")
+FRAMES = ["box + ticks", "box", "open"]  # what the top and right axes show
+TICK_FORMATS = ["auto", "decimal", "scientific", "engineering"]
+
+
+def _escape(m):
+    op, body = m.groups()
+    if op == "g":
+        return "".join(GREEK.get(ch, ch) for ch in body)  # a real Greek glyph in the chosen font
+    # \mathregular keeps the axis font, so the exponent matches the rest of the title
+    return "$" + ("^" if op == "+" else "_") + r"{\mathregular{" + body + "}}$"
+
+
+def markup(text):
+    r"""Translate the escapes many scientists type, \+(sup), \-(sub), \g(greek letter), into mathtext.
+    Text already inside $...$ is left alone. shortcut: no nesting such as \+(\g(m)); add a parser if asked."""
+    if not text or "\\" not in text:
+        return text
+    parts = re.split(r"(\$[^$]*\$)", text)
+    parts[::2] = [_ESCAPE.sub(_escape, t) for t in parts[::2]]
+    return "".join(parts)
+
+
+def math_fontset(family):
+    """Mathtext set that matches a text font: serif -> STIX, other sans fonts -> STIX sans."""
+    return {"DejaVu Sans": "dejavusans", "Times New Roman": "stix"}.get(family, "stixsans")
+
+
+def _sc(g):
+    return float(g.get("_scale", 1.0))
+
+
+def plot_color(p, k, g):
+    pal = PALETTES.get(g.get("palette", "classic"), COLORS)
+    return p.get("color") or pal[k % len(pal)]
+
+
+def _zrange(p, Z):
+    """Contour levels, contourf options and colour limits from a plot's levels / zmin / zmax."""
+    lv = min(100, max(2, int(p.get("levels") or 12)))
+    lo, hi = p.get("zmin"), p.get("zmax")
+    if lo is None and hi is None:
+        return lv, {}, {}
+    lo = float(np.nanmin(Z)) if lo is None else float(lo)
+    hi = float(np.nanmax(Z)) if hi is None else float(hi)
+    if not lo < hi:
+        return lv, {}, {}
+    return np.linspace(lo, hi, lv + 1), {"extend": "both"}, {"vmin": lo, "vmax": hi}
 
 
 class PanelLayout(LayoutEngine):
@@ -97,23 +152,62 @@ def _set_scale(ax, which, scale):
         setter("function", functions=(_recip, _recip))
 
 
+def _tick_style(ax, g, fs, **where):
+    """Tick direction, length, width and label font; lengths scale with the export size."""
+    ln, wd = float(g.get("tick_len", 3.5)) * _sc(g), float(g.get("tick_width", 0.8)) * _sc(g)
+    kw = {"direction": g.get("ticks", "in"), "labelsize": fs, "labelfontfamily": g.get("font_family", "DejaVu Sans")}
+    ax.tick_params(which="major", length=ln, width=wd, **kw, **where)
+    ax.tick_params(which="minor", length=ln * 4 / 7, width=wd * 0.75, **kw, **where)
+
+
 def _style_axes(ax, g, fs):
-    ax.tick_params(direction=g.get("ticks", "in"), top=True, right=True, which="both", labelsize=fs,
-                   labelfontfamily=g.get("font_family", "DejaVu Sans"))
+    frame = g.get("frame", FRAMES[0])
+    _tick_style(ax, g, fs, top=frame == FRAMES[0], right=frame == FRAMES[0])
     if g.get("minor", True):
         ax.minorticks_on()
     else:
         ax.minorticks_off()
-    for s in ax.spines.values():
-        s.set_linewidth(1.2)
+    for k, s in ax.spines.items():
+        s.set_linewidth(float(g.get("axis_width", 1.2)) * _sc(g))
+        s.set_visible(frame != "open" or k in ("left", "bottom"))
+
+
+def _sci(decimals):
+    def f(v, pos):
+        if v == 0:
+            return "0"
+        e = math.floor(math.log10(abs(v)))
+        return f"${v / 10 ** e:.{decimals}f}" + r"\times10^{" + str(e) + "}$"
+    return FuncFormatter(f)
 
 
 def _apply_axis(ax, cfg, which, default_title, fs):
-    getattr(ax, f"set_{which}label")(cfg.get("title") or default_title, fontsize=fs + 1)
-    _set_scale(ax, which, axis_scale(cfg))
+    getattr(ax, f"set_{which}label")(markup(cfg.get("title") or default_title), fontsize=fs + 1)
+    scale = axis_scale(cfg)
+    _set_scale(ax, which, scale)
     lo, hi = cfg.get("min"), cfg.get("max")
     if lo is not None or hi is not None:
         getattr(ax, f"set_{which}lim")(lo, hi)
+    # tick settings go after the scale: setting a scale replaces locators and formatters
+    axis = getattr(ax, f"{which}axis")
+    a, b = sorted(getattr(ax, f"get_{which}lim")())
+    step = cfg.get("step")
+    if step and scale == "linear" and step > 0 and (b - a) / step <= 500:  # a typo must not build 1e6 ticks
+        axis.set_major_locator(MultipleLocator(float(step)))
+    n = cfg.get("minor_n")
+    if n is not None and scale == "linear":  # typed counts are clamped: a draw must never fail or hang
+        n = min(20, int(n))
+        axis.set_minor_locator(AutoMinorLocator(n + 1) if n > 0 else NullLocator())
+    fmt, d = cfg.get("format", "auto"), cfg.get("decimals")
+    places = 1 if d is None else min(10, max(0, int(d)))
+    if fmt == "decimal":
+        axis.set_major_formatter(FuncFormatter(lambda v, pos: f"{v:.{places}f}"))
+    elif fmt == "scientific":
+        axis.set_major_formatter(_sci(places))
+    elif fmt == "engineering":
+        axis.set_major_formatter(EngFormatter(places=None if d is None else places))
+    if bool(cfg.get("reverse")) != axis.get_inverted():
+        axis.set_inverted(bool(cfg.get("reverse")))
 
 
 def _draw_matrix(ax, p, matrices, g, fig):
@@ -125,12 +219,12 @@ def _draw_matrix(ax, p, matrices, g, fig):
         cs = ax.plot_surface(GX, GY, m.z, cmap=cmap, linewidth=0, antialiased=True)
         fig.colorbar(cs, ax=ax, shrink=0.6)
         return
+    lv, ext, lim = _zrange(p, m.z)
     if kind == "contour":
-        lv = int(p.get("levels", 12))
-        cs = ax.contourf(gx, gy, m.z, levels=lv, cmap=cmap)
+        cs = ax.contourf(gx, gy, m.z, levels=lv, cmap=cmap, **ext)
         ax.contour(gx, gy, m.z, levels=lv, colors="black", linewidths=0.4)
     else:
-        cs = ax.pcolormesh(gx, gy, m.z, cmap=cmap, shading="auto")
+        cs = ax.pcolormesh(gx, gy, m.z, cmap=cmap, shading="auto", **lim)
     fig.colorbar(cs, ax=ax, label=m.long_name or m.name)
 
 
@@ -142,13 +236,14 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
     x, y, e, yc = plot_data(p, books)
     n = len(y)
     kind = p.get("kind", "line+symbol")
-    pal = PALETTES.get(g.get("palette", "classic"), COLORS)
-    color = p.get("color") or pal[k % len(pal)]
-    label = p.get("label") or ((yc.long_name or f"{p['book']} {yc.name}") if yc else "")
+    color = plot_color(p, k, g)
+    label = markup(p.get("label") or ((yc.long_name or f"{p['book']} {yc.name}") if yc else ""))
     marker = MARKERS.get(p.get("marker") or MARKER_CYCLE[k % len(MARKER_CYCLE)], "s")
     ls = LINESTYLES.get(p.get("linestyle", "solid"), "-")
-    lw = float(p.get("linewidth", 2 if kind == "fit" else 1.5))
-    ms = float(p.get("size", 6))
+    sc = _sc(g)  # small exports shrink lines and symbols along with the text
+    lw = float(p.get("linewidth", 2 if kind == "fit" else 1.5)) * sc
+    ms = float(p.get("size", 6)) * sc
+    cap, ew = float(p.get("capsize", 3)) * sc, float(p.get("errwidth", 1)) * sc
     alpha = float(p.get("alpha", 1.0))
     cmap = g.get("cmap", "viridis")
     if g.get("offset") and kind in ("line", "scatter", "line+symbol", "area") and "ydata" not in p:
@@ -175,7 +270,7 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
                     markersize=ms + 1, label="_masked")
         xe = _extra(p, books, "xerr", n)
         if e is not None or xe is not None:
-            ax.errorbar(x, y, yerr=e, xerr=xe, fmt="none", ecolor=color, capsize=3, elinewidth=1)
+            ax.errorbar(x, y, yerr=e, xerr=xe, fmt="none", ecolor=color, capsize=cap, elinewidth=ew)
     elif kind == "area":
         ax.fill_between(x, y, color=color, alpha=0.35 if alpha == 1 else alpha, label=label)
         ax.plot(x, y, color=color, linewidth=lw)
@@ -187,12 +282,12 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
         width = 0.7 * (np.min(d[d > 0]) if (d > 0).any() else 1)
         if kind == "column":
             ax.bar(pos, y, width=width, color=color, edgecolor="black", label=label, alpha=alpha,
-                   yerr=e, capsize=3)
+                   yerr=e, capsize=cap, error_kw={"elinewidth": ew})
             if labels:
                 ax.set_xticks(pos, labels)
         else:
             ax.barh(pos, y, height=width, color=color, edgecolor="black", label=label, alpha=alpha,
-                    xerr=e, capsize=3)
+                    xerr=e, capsize=cap, error_kw={"elinewidth": ew})
             if labels:
                 ax.set_yticks(pos, labels)
     elif kind in ("grouped column", "stacked column"):
@@ -207,7 +302,7 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
         if kind == "grouped column":
             w = 0.8 * step / total
             ax.bar(pos - 0.4 * step + w * (idx + 0.5), yv, width=w, color=color, edgecolor="black",
-                   label=label, yerr=e, capsize=2)
+                   label=label, yerr=e, capsize=float(p.get("capsize", 2)) * sc, error_kw={"elinewidth": ew})
         else:
             base = getattr(ax, "_pw_base", {}).get(n, np.zeros(n))
             ax.bar(pos, yv, width=0.7 * step, bottom=base, color=color, edgecolor="black", label=label)
@@ -323,16 +418,17 @@ def _draw(ax, p, k, books, g, fig, slot, matrices):
         ax.scatter(x, y, s=20 + 600 * zs / (np.nanmax(zs) or 1), color=color, alpha=0.5,
                    edgecolors="black", label=label)
     elif kind == "color map":
-        sc = ax.scatter(x, y, c=need_z(), cmap=cmap, s=ms * 6, label=label)
-        fig.colorbar(sc, ax=ax, label=column(books, p, "z").label())
+        z = need_z()
+        pts = ax.scatter(x, y, c=z, cmap=cmap, s=ms * 6, label=label, **_zrange(p, z)[2])
+        fig.colorbar(pts, ax=ax, label=column(books, p, "z").label())
     elif kind in ("contour", "heatmap"):
         gx, gy, Z = grid_xyz(x, y, need_z())
+        lv, ext, lim = _zrange(p, Z)
         if kind == "contour":
-            lv = int(p.get("levels", 12))
-            cs = ax.contourf(gx, gy, Z, levels=lv, cmap=cmap)
+            cs = ax.contourf(gx, gy, Z, levels=lv, cmap=cmap, **ext)
             ax.contour(gx, gy, Z, levels=lv, colors="black", linewidths=0.4)
         else:
-            cs = ax.pcolormesh(gx, gy, Z, cmap=cmap, shading="auto")
+            cs = ax.pcolormesh(gx, gy, Z, cmap=cmap, shading="auto", **lim)
         fig.colorbar(cs, ax=ax, label=column(books, p, "z").label())
     elif kind == "3D scatter":
         ax.scatter(x, y, need_z(), color=color, s=ms * 4, label=label, depthshade=True)
@@ -380,7 +476,7 @@ def _finish_break(axes, brk, ytitle, fs):
     top.plot([0, 1], [0, 0], transform=top.transAxes, **kw)
     bot.plot([0, 1], [1, 1], transform=bot.transAxes, **kw)
     top.set_ylabel("")
-    bot.set_ylabel(ytitle, fontsize=fs + 1)
+    bot.set_ylabel(markup(ytitle), fontsize=fs + 1)
     bot.yaxis.set_label_coords(-0.09, 1.0)
 
 
@@ -412,7 +508,9 @@ def _ternary_frame(ax, plots, books, fs):
 
 def render_graph(fig, g, books, matrices=None):
     """Draw a graph spec. A bad plot is reported on the canvas, never fatal."""
-    with matplotlib.rc_context({"font.family": g.get("font_family", "DejaVu Sans")}):
+    fam = g.get("font_family", "DejaVu Sans")
+    # each text keeps the math set it was made with, so $\alpha$ matches the chosen font when drawn later
+    with matplotlib.rc_context({"font.family": fam, "mathtext.fontset": math_fontset(fam)}):
         return _render(fig, g, books, matrices or {})
 
 
@@ -492,7 +590,7 @@ def _render(fig, g, books, matrices):
     if flat:
         for a in axes:
             _style_axes(a, g, fs)
-    ax, ax2 = axes[0], None
+    ax, ax2, ax2_color = axes[0], None, None
     titles, errors = {}, []
     slots = iter(range(1, 10 ** 6))
     for k, p in enumerate(plots):
@@ -504,12 +602,16 @@ def _render(fig, g, books, matrices):
         elif p.get("axis") == "top" and flat:  # double-X: a second x axis along the top
             if getattr(ax, "_pw_top", None) is None:
                 ax._pw_top = ax.twiny()
-                ax._pw_top.tick_params(direction=g.get("ticks", "in"), which="both", labelsize=fs)
+                _tick_style(ax._pw_top, g, fs)
+                ax.tick_params(top=False, which="both")  # the top axis belongs to the twin now
             target = ax._pw_top
         elif p.get("axis") == "right" and flat:
             if ax2 is None:
                 ax2 = ax.twinx()
-                ax2.tick_params(direction=g.get("ticks", "in"), which="both", labelsize=fs)
+                _tick_style(ax2, g, fs)
+                ax.tick_params(right=False, which="both")
+                ax2.spines["right"].set_linewidth(float(g.get("axis_width", 1.2)) * _sc(g))
+                ax2_color = plot_color(p, k, g)
             target = ax2
         else:
             target = ax
@@ -555,6 +657,10 @@ def _render(fig, g, books, matrices):
             ax.set_xlabel("")
         if ax2 is not None:
             _apply_axis(ax2, g.get("y2", {}), "y", titles.get("y2", "Y2"), fs)
+            # double-Y: the right axis takes its first curve's colour so readers can tell the axes apart
+            ax2.spines["right"].set_color(ax2_color)
+            ax2.tick_params(axis="y", which="both", colors=ax2_color)
+            ax2.yaxis.label.set_color(ax2_color)
         if is3d:
             ax.set_zlabel(titles.get("z", "Z"), fontsize=fs + 1)
         top = getattr(ax, "_pw_top", None)
@@ -572,7 +678,7 @@ def _render(fig, g, books, matrices):
             v, color=r.get("color", "#777777"), linestyle="--", linewidth=1)
     for t in g.get("texts", []):
         try:
-            art = ax.text(float(t["x"]), float(t["y"]), t["text"], transform=ax.transAxes,
+            art = ax.text(float(t["x"]), float(t["y"]), markup(t["text"]), transform=ax.transAxes,
                           fontsize=float(t.get("size", fs)), color=t.get("color", "black"))
             art._pw_text = g["texts"].index(t)
         except (KeyError, TypeError, ValueError):
@@ -591,17 +697,17 @@ def _render(fig, g, books, matrices):
         except Exception as ex:
             errors.append(f"inset: {ex}")
     if g.get("title"):
-        axes[0].set_title(g["title"], fontsize=fs + 2)
+        axes[0].set_title(markup(g["title"]), fontsize=fs + 2)
     loc = g.get("legend_loc", "best")
     if g.get("legend", True) and loc != "none" and "pie" not in kinds:
         for a in (axes if layout == "stack" else [ax]):
             h, lab = a.get_legend_handles_labels()
             if a is ax and ax2 is not None:
                 h2, l2 = ax2.get_legend_handles_labels()
-                h, lab = h + h2, lab + l2
+                h, lab = h + h2, lab + [f"{s} (R)" for s in l2]  # (R): read against the right axis
             if h:
                 xy = g.get("legend_xy")
-                a.legend(h, lab, frameon=False, fontsize=fs,
+                a.legend(h, lab, frameon=bool(g.get("legend_frame", False)), fontsize=fs,
                          loc="upper left" if xy else loc, bbox_to_anchor=tuple(xy) if xy else None)
     if errors:
         fig.text(0.01, 0.01, "Not drawn: " + "; ".join(errors), color="#c00000", fontsize=8)
@@ -609,3 +715,35 @@ def _render(fig, g, books, matrices):
         # tight layout re-runs on every draw so resizing never clips labels; panels keep zero gap
         fig.set_layout_engine(PanelLayout(fs) if layout in ("stack", "residuals", "ybreak") else "tight")
     return ax, ax2
+
+
+def export_scale(width_in):
+    """How much lines, symbols and ticks shrink on a narrow export (1 at 6 in and wider, 0.6 at 3.6 in or less),
+    so a single-column figure looks like the screen graph shrunk, not cramped."""
+    return min(1.0, max(0.6, float(width_in) / 6.0))
+
+
+def save_figure(fig, path, dpi, **kw):
+    """Every export goes through here. TIFF is LZW-compressed RGB (RGBA only when transparent=True);
+    vector text stays text because the font types are set when plotting is imported."""
+    if os.path.splitext(path)[1].lower() not in (".tif", ".tiff"):
+        fig.savefig(path, dpi=dpi, **kw)
+        return
+    from PIL import Image
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=dpi, **kw)
+    buf.seek(0)
+    with Image.open(buf) as im:
+        im.convert("RGBA" if kw.get("transparent") else "RGB").save(
+            path, format="TIFF", compression="tiff_lzw", dpi=(dpi, dpi))
+
+
+def export_graph(spec, books, path, dpi, size, matrices=None):
+    """Draw a graph at an exact size in inches (no tight crop, so the file is the size asked for):
+    journal text size, and lines, symbols and ticks scaled down for narrow figures."""
+    w, h = (float(v) for v in size)
+    s = export_scale(w)
+    font = float(spec.get("font", 11))
+    fig = Figure(figsize=(w, h))
+    render_graph(fig, dict(spec, font=min(font, 9, max(7, font * s)), _scale=s), books, matrices)
+    save_figure(fig, path, dpi)
