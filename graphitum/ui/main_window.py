@@ -160,6 +160,7 @@ class MainWindow(QMainWindow):
             add(ms, name, lambda n=name: self.open_sample(n))
         add(m, "Export Worksheet...", self.export_sheet_dialog)
         add(m, "Batch Process Files...", self.batch_dialog)
+        add(m, "Batch Plot Files (active graph as template)...", self.batch_plot_dialog)
         add(m, "Export Graph...", self.export_dialog, "Ctrl+E", "export")
         add(m, "Copy Graph as Image", lambda: self.need(GraphView).copy_image(), "Ctrl+Shift+C")
         add(m, "Export Report (HTML/PDF)...", self.report_dialog)
@@ -335,6 +336,7 @@ class MainWindow(QMainWindow):
         add(m, "Unstack by Group Column (long to wide)", self.unstack_columns)
         add(m, "Export Worksheet...", self.export_sheet_dialog)
         add(m, "Batch Process Files...", self.batch_dialog)
+        add(m, "Batch Plot Files (active graph as template)...", self.batch_plot_dialog)
 
         m = mb.addMenu("&Help")
         add(m, "About Graphitum", self.about)
@@ -472,6 +474,7 @@ class MainWindow(QMainWindow):
 
     def book_changed(self, wb):
         self.touch()
+        self.rerun_live(wb.name)
         if isinstance(self.props.view, BookView) and self.props.view.wb is wb:
             self.statusBar().showMessage(f"{wb.name}: {len(wb.columns)} columns, {wb.nrows()} rows")
         self.refresh_graphs(wb.name)
@@ -729,11 +732,14 @@ class MainWindow(QMainWindow):
         for p in paths:
             self.import_file(p, **opts)
 
-    def import_file(self, path, **opts):
+    def import_file(self, path, dialog=True, **opts):
         try:
             stem = os.path.splitext(os.path.basename(path))[0][:24] or "Data"
             wb = core.import_file(path, self.unique(stem + "_"), **opts)
         except Exception as ex:
+            if not dialog:  # batch work: one bad file must not stop the run with a modal box
+                self.say(f"Could not import {path}: {ex}")
+                return None
             QMessageBox.critical(self, "Import failed", f"{path}\n{ex}")
             return None
         self.say(f"Imported {path}: {len(wb.columns)} columns, {wb.nrows()} rows.")
@@ -845,6 +851,41 @@ class MainWindow(QMainWindow):
                                         ("x", "X column number", 1), ("y", "Y column number", 2)])
         if r:
             return self.run_batch(paths, r["analysis"], r["fit"], r["x"] - 1, r["y"] - 1)
+
+    def batch_plot_dialog(self):
+        g = self.need(GraphView)
+        if not g.data_plots():
+            raise UserError("Make the graph you want first: it is the template for every file.")
+        paths = QFileDialog.getOpenFileNames(self, "Choose files to plot", "", core.IMPORT_FILTER)[0]
+        if paths:
+            folder = QFileDialog.getExistingDirectory(self, "Also save each graph as PNG and PDF here (Cancel = don't)")
+            self.batch_plot(g, paths, folder or None)
+
+    def batch_plot(self, g, paths, folder=None):
+        """One new graph per file, styled like graph g and plotting the same columns. Fits on g
+        are repeated on every graph (each one live, with its own results sheet)."""
+        made, failed = [], []
+        for path in paths:
+            v = self.import_file(path, dialog=False)
+            if v is None:
+                failed.append(os.path.basename(path))
+                continue
+            spec = copy.deepcopy(g.spec)
+            spec["name"] = self.unique("Graph")
+            spec["plots"] = [dict(q, book=v.wb.name) if "book" in q else q
+                             for q in spec["plots"] if "ydata" not in q]  # computed curves are redone below
+            spec["live"] = [dict(rec, source=dict(rec["source"], book=v.wb.name), results=None, results_made=False)
+                            for rec in spec.get("live", [])]
+            ng = self.new_graph(spec)
+            self.rerun_live(v.wb.name)
+            ng.render()
+            if folder:
+                stem = os.path.join(folder, os.path.splitext(os.path.basename(path))[0])
+                for ext in ("png", "pdf"):
+                    ng.fig.savefig(f"{stem}.{ext}", dpi=300)
+            made.append(ng)
+        self.say(f"Batch plot: {len(made)} graph(s) made" + (f"; could not read {', '.join(failed)}" if failed else ""))
+        return made
 
     def run_batch(self, paths, analysis, fit_name="Gauss", xcol=0, ycol=1):
         from ..analysis import batch
@@ -1268,7 +1309,9 @@ class MainWindow(QMainWindow):
                         method=d.method.currentText().split(" ")[0].lower())
 
     def do_fit(self, g, index, name, order=2, band=False, prediction=False, residuals=False, method="least",
-               **opts):
+               live=None, **opts):
+        """Fit one plot of graph g. The fit is live: it runs again when its source data changes.
+        live = the stored recipe when this is such a re-run (no undo entry, no dialogs)."""
         p = g.data_plots()[index]
         x, y, e, yc = plotting.plot_data(p, self.books)
         try:
@@ -1281,9 +1324,18 @@ class MainWindow(QMainWindow):
             else:
                 r = fitting.fit(name, x, y, e, order, **opts)
         except Exception as ex:
-            QMessageBox.critical(self, "Fit failed", str(ex))
+            if live:  # data being typed in is often half-finished: keep the last good curve
+                self.statusBar().showMessage(f"Live fit not updated: {ex}", 6000)
+            else:
+                QMessageBox.critical(self, "Fit failed", str(ex))
             return None
-        self.snapshot(g)
+        if live:
+            g.spec["plots"] = [q for q in g.spec["plots"] if q.get("live") != live["id"]]
+        else:
+            self.snapshot(g)
+            live = self.live_recipe(g, p, dict(name=name, order=order, band=band, prediction=prediction,
+                                               residuals=residuals, method=method, **opts))
+        n0 = len(g.spec["plots"])
         xs = np.linspace(r["xmin"], r["xmax"], 400)
         ys = r["func"](xs)
         label = f"{name} fit of {yc.long_name or yc.name}"
@@ -1300,15 +1352,62 @@ class MainWindow(QMainWindow):
             self.add_curve(g, r["x"], r["residuals"], f"Residuals of {name}", "scatter", "#555555",
                            residual=True, size=4, marker="circle")
             g.spec["layout"] = "residuals"
+        if live:
+            for q in g.spec["plots"][n0:]:
+                q["live"] = live["id"]
         g.render()
+        table = [("Parameter", "Label", r["params"] + ["N", "R^2", "Adj. R^2", "Reduced Chi^2", "AIC", "BIC"]),
+                 ("Value", "Y", r["values"] + [float(r["N"]), r["R2"], r["AdjR2"], r["RedChi2"], r["AIC"], r["BIC"]]),
+                 ("Standard Error", "yErr", list(r["errors"]))]
+        rb = self.books.get(live.get("results")) if live else None
+        if rb is not None and live.get("results_made"):  # re-run: update the same results sheet in place
+            for c, (_, _, vals) in zip(rb.columns, table):
+                c.values = list(vals)
+            for v in self.views:
+                if isinstance(v, BookView) and v.wb is rb:
+                    v.model_.beginResetModel()
+                    v.model_.endResetModel()
+            self.statusBar().showMessage(f"Live fit updated: {name}, R^2 = {r['R2']:.6g}", 4000)
+            return r
         self.say(fitting.fit_report(r, f"[{p['book']} {p['y']}]")
                  + (f"\n  points more than 3 sigma off the robust fit: {r['outliers']}" if "outliers" in r else ""))
-        self.results_book("Fit", [
-            ("Parameter", "Label", r["params"] + ["N", "R^2", "Adj. R^2", "Reduced Chi^2", "AIC", "BIC"]),
-            ("Value", "Y", r["values"] + [float(r["N"]), r["R2"], r["AdjR2"], r["RedChi2"], r["AIC"], r["BIC"]]),
-            ("Standard Error", "yErr", list(r["errors"]))])
+        view = self.results_book("Fit", table)
+        if live:
+            live["results"], live["results_made"] = view.wb.name, True
         self.activate(g.name)
         return r
+
+    def live_recipe(self, g, p, args):
+        """Store how a fit was made in the graph spec, so it can run again. None if the settings
+        can't be saved in a project (then the fit simply stays as it is)."""
+        try:
+            args = json.loads(json.dumps(args, allow_nan=False))
+        except (TypeError, ValueError):
+            return None
+        src = {k: p[k] for k in ("book", "sheet", "x", "y") if k in p}
+        lv = g.spec.setdefault("live", [])
+        rec = {"id": 1 + max([q["id"] for q in lv] or [0]), "source": src, "args": args}
+        lv.append(rec)
+        return rec
+
+    def rerun_live(self, book):
+        """Re-run every live fit that reads from workbook `book`."""
+        if getattr(self, "_rerunning", False):
+            return
+        self._rerunning = True
+        try:
+            for g in [v for v in self.views if isinstance(v, GraphView)]:
+                for rec in list(g.spec.get("live", [])):
+                    if rec["source"].get("book") != book:
+                        continue
+                    idx = next((i for i, q in enumerate(g.data_plots())
+                                if all(q.get(k) == v for k, v in rec["source"].items())), None)
+                    if idx is None:  # its data plot was removed: the fit stops being live
+                        g.spec["live"].remove(rec)
+                        continue
+                    self.do_fit(g, idx, live=rec, **rec["args"])
+        finally:
+            self._rerunning = False
 
     def global_fit_dialog(self):
         g = self.need(GraphView)

@@ -15,6 +15,7 @@ graphitum/
     model.py     Column, Sheet, Workbook, Matrix, Note; column roles
     formula.py   safe column formulas (F(x) row, Set Column Values)
     io.py        import/export: CSV, TSV, TXT, Excel, JSON (pandas)
+    opju.py      read-only import of worksheet data from Origin .opj projects
     project.py   .graphitum project files: JSON manifest + compressed numpy arrays, atomic save
     undo.py      undo/redo stack of state snapshots
   analysis/    numerics: numpy, scipy, lmfit, statsmodels only
@@ -53,6 +54,10 @@ A graph is a JSON-serialisable dict: plots that refer to columns by `(book, shee
 axes settings and styles. `plotting.render` redraws a figure from the spec, so a graph follows
 its data live, and a saved project needs nothing besides the spec. Curves computed by analysis
 (fits, baselines, peak markers) are stored inside the spec as `xdata`/`ydata`.
+A fit also stores its recipe in `spec["live"]` (source columns, model, options); its curves carry
+the recipe's id. When a workbook changes, `MainWindow.rerun_live` fits again and replaces those
+curves and the Fit results sheet in place, with no undo entry. Batch plotting copies a graph and
+its recipes onto each imported file.
 
 ## Project files
 
@@ -60,6 +65,20 @@ A `.graphitum` file is a zip holding `project.json` (sheets, metadata, graph spe
 `arrays.npz` (compressed column data). Saves go to a temporary file first and are then
 renamed into place, so a failed save never damages the previous file. Older single-JSON
 projects still open.
+
+### Origin project import
+
+`core/opju.py` reads worksheet data out of Origin `.opj` projects so people can bring old work
+across. It is import only: Graphitum never writes these files, and its own project format is
+unchanged. The reader was written from scratch by studying the bytes of sample projects (no
+Origin code or third-party readers were used). Each project is a header line followed by
+length-prefixed blocks: first one block pair per stored column, then one group per window
+holding the sheet names, column records and label text. The reader matches column records to
+their data, turns Origin's "missing" marker into NaN and keeps text cells as text.
+`import_file` puts every book of a project into one workbook, naming sheets `Book/Sheet`.
+Graphs, notes, matrices and analysis report sheets are skipped. Text longer than its cell is
+cut short. Compressed `.opju` projects raise a plain `ValueError` that asks for a `.opj` copy.
+All lengths are checked against the file size, so damaged files fail fast with `ValueError`.
 
 ## Error handling
 

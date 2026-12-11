@@ -100,3 +100,65 @@ def test_right_click_menus_and_familiar_menu_order(qapp, monkeypatch):
     assert v.wb.columns[1].values == [2.0, 3.0, 5.0]
     w.dirty = False
     w.close()
+
+
+def test_header_sparkline(qtbot=None):
+    import numpy as np
+    from graphitum.ui import worksheet
+    assert worksheet.sparkline(np.sin(np.linspace(0, 6, 1_000_000))).width() == 44
+    assert worksheet.sparkline([np.nan, 1.0]) is None
+
+
+def test_live_fit_follows_data(qapp, tmp_path):
+    """A fit runs again when its source data is edited: curve and results sheet both follow."""
+    w = pw.MainWindow()
+    w.quiet = True
+    v = w.views[0]
+    x = np.linspace(0, 10, 40)
+    v.paste("\n".join(f"{a}\t{2 * a + 1}" for a in x))
+    v.selectColumn(1)
+    g = w.plot("scatter")
+    r = w.do_fit(g, 0, "Polynomial", order=1, band=True)
+    assert abs(r["values"][1] - 2) < 1e-9
+    n_plots = len(g.spec["plots"])
+    fit_book = g.spec["live"][0]["results"]
+    for i in range(len(x)):  # y = 5x + 1 now, typed in cell by cell
+        v.model_.setData(v.model_.index(pw.NM + i, 1), str(5 * x[i] + 1))
+    curve = next(p for p in g.spec["plots"] if p.get("kind") == "fit")
+    assert abs(curve["ydata"][-1] - 51) < 1e-6
+    assert len(g.spec["plots"]) == n_plots  # old curves replaced, not piled up
+    assert abs(w.books[fit_book].columns[1].numeric()[1] - 5) < 1e-9
+    proj = str(tmp_path / "live.graphitum")
+    assert w.save_as(proj)  # the recipe is plain JSON
+    w.open_project(proj)
+    g2 = next(x for x in w.views if isinstance(x, GraphView))
+    assert g2.spec["live"][0]["args"]["name"] == "Polynomial"
+    w.dirty = False
+    w.close()
+
+
+def test_batch_plot(qapp, tmp_path, monkeypatch):
+    """The active graph is the template: same columns, same fit, one graph per file, images saved."""
+    from PySide6.QtWidgets import QMessageBox
+    for kind in ("critical", "warning", "information"):
+        monkeypatch.setattr(QMessageBox, kind, lambda *a, k=kind: pytest.fail(f"{k} dialog during batch: {a[-1]}"))
+    w = pw.MainWindow()
+    w.quiet = True
+    x = np.linspace(0, 10, 30)
+    files = []
+    for k, slope in enumerate((2.0, 3.0)):
+        f = tmp_path / f"run{k}.csv"
+        f.write_text("x,y\n" + "\n".join(f"{a},{slope * a + 1}" for a in x))
+        files.append(str(f))
+    v = w.import_file(files[0])
+    v.selectColumn(1)
+    g = w.plot("line+symbol")
+    w.do_fit(g, 0, "Polynomial", order=1)
+    made = w.batch_plot(g, files + [str(tmp_path / "missing.csv")], str(tmp_path))
+    assert len(made) == 2
+    slopes = [w.books[m.spec["live"][0]["results"]].columns[1].numeric()[1] for m in made]
+    assert np.allclose(slopes, [2.0, 3.0])
+    assert all(m.spec["plots"][0]["kind"] == g.spec["plots"][0]["kind"] for m in made)
+    assert (tmp_path / "run1.png").stat().st_size > 1000 and (tmp_path / "run1.pdf").exists()
+    w.dirty = False
+    w.close()

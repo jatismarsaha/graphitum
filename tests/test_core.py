@@ -167,3 +167,13 @@ def test_projects_saved_under_the_old_name_still_open(tmp_path):
         z.writestr("project.json", json.dumps(man))
         z.writestr("arrays.npz", arr)
     assert core.load_project(path)["books"][0].columns[1].values == [3.0, 4.0]
+
+
+def test_imported_cells_are_editable(tmp_path):
+    """pandas 3 hands out read-only arrays; an imported column must still accept edits."""
+    f = tmp_path / "d.csv"
+    f.write_text("x,y\n1,2\n3,4\n")
+    wb = core.import_file(str(f))
+    for c in wb.columns:
+        c.set(0, 9)
+        assert c.numeric()[0] == 9

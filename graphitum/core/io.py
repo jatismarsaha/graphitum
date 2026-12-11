@@ -12,8 +12,8 @@ import pandas as pd
 from .model import Workbook, is_num
 
 DELIMITERS = {"auto": "auto", "comma": ",", "tab": "\t", "semicolon": ";", "space / whitespace": None, "pipe": "|"}
-IMPORT_FILTER = ("Data (*.csv *.tsv *.txt *.dat *.xlsx *.xls *.json *.mat *.nc *.cdf *.h5 *.hdf5 *.jdx *.dx);;"
-                 "All files (*)")
+IMPORT_FILTER = ("Data (*.csv *.tsv *.txt *.dat *.xlsx *.xls *.json *.mat *.nc *.cdf *.h5 *.hdf5 *.jdx *.dx "
+                 "*.opj);;All files (*)")  # .opju: not decoded yet, refused with a message
 EXPORT_FILTER = "CSV (*.csv);;Tab separated (*.tsv);;Text (*.txt);;Excel (*.xlsx);;JSON (*.json)"
 
 
@@ -46,7 +46,7 @@ def _fill(wb, df, headers):
         c = ws.add_column("X" if j == 0 else "Y")
         s = df.iloc[:, j]
         num = pd.to_numeric(s, errors="coerce")
-        c.data = num.to_numpy(dtype=float, na_value=np.nan)
+        c.data = num.to_numpy(dtype=float, na_value=np.nan, copy=True)  # pandas 3 returns a read-only view
         if not pd.api.types.is_numeric_dtype(s):  # object or pandas' string dtype
             txt = s.astype(str).str.strip()
             mask = (num.isna() & s.notna() & (txt != "") & (txt != "nan")).to_numpy()
@@ -70,6 +70,19 @@ def import_file(path, name=None, delimiter="auto", skip=0, header_rows="auto"):
     from . import io_formats
     if ext in io_formats.EXTENSIONS:
         return io_formats.to_workbook(io_formats.read(path), name)
+    if ext in (".opj", ".opju"):
+        from .opju import read_origin
+        books = read_origin(path)
+        wb = Workbook(name, 0)
+        wb.sheets = []
+        for book in books:  # every Origin book becomes sheets of one workbook
+            for sh in book.sheets:
+                base = sh.name = sh.name if len(books) == 1 else f"{book.name}/{sh.name}"
+                k = 2
+                while sh.name in {s.name for s in wb.sheets}:
+                    sh.name, k = f"{base} ({k})", k + 1
+                wb.sheets.append(sh)
+        return wb
     wb = Workbook(name, 0)
     if ext == ".json":
         df = pd.read_json(path)
